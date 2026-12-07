@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 PUBLIC_WS_URL = "wss://api.derivws.com/trading/v1/options/ws/public"
+ACCOUNTS_URL = "https://api.derivws.com/trading/v1/options/accounts"
 OTP_URL = "https://api.derivws.com/trading/v1/options/accounts/{account}/otp"
 CANDLE_GRANULARITIES = (60, 300)  # 1 e 5 minutos
 
@@ -39,5 +40,7 @@ class Settings:
     autostart: bool = field(default_factory=lambda: os.getenv("BOT_AUTOSTART", "false").lower() == "true")
 
     def credentials(self, mode: str) -> tuple[str, str]:
+        """(conta, token). O token é um só (DERIV_TOKEN); DERIV_DEMO_TOKEN/DERIV_REAL_TOKEN, se existirem, têm prioridade."""
         prefix = "DERIV_" + mode.upper()
-        return os.getenv(prefix + "_ACCOUNT_ID", "").strip(), os.getenv(prefix + "_TOKEN", "").strip()
+        token = os.getenv(prefix + "_TOKEN", "").strip() or os.getenv("DERIV_TOKEN", "").strip()
+        return os.getenv(prefix + "_ACCOUNT_ID", "").strip(), token

@@ -11,7 +11,7 @@ import math
 import os
 import re
 
-from bot.auth import AuthError, get_ws_url
+from bot.auth import AuthError, get_ws_url, list_accounts, pick_account
 from bot.envfile import update_env_file
 from bot.config import Settings
 from bot.engine import Engine
@@ -113,36 +113,54 @@ async def data_stats(request: Request):
 ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{0,64}$")
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]{0,512}$")
+detected_accounts: list[dict] = []
 
 
 def _masked(token: str) -> str:
     return ("••••" + token[-4:]) if len(token) > 8 else ("••••" if token else "")
 
 
-def _config_view() -> dict:
-    demo_account, demo_token = settings.credentials("demo")
-    real_account, real_token = settings.credentials("real")
+def _config_view(detect_error: str = "") -> dict:
     return {
         "app_id": settings.app_id,
-        "demo_account": demo_account,
-        "demo_token": _masked(demo_token),
-        "real_account": real_account,
-        "real_token": _masked(real_token),
+        "token": _masked(settings.credentials("demo")[1] or settings.credentials("real")[1]),
+        "demo_account": settings.credentials("demo")[0],
+        "real_account": settings.credentials("real")[0],
+        "accounts": detected_accounts,
+        "detect_error": detect_error,
         "enable_real": settings.enable_real,
         "real_max_order": settings.real_max_order,
     }
 
 
+async def _detect_and_save() -> str:
+    """Consulta as contas do token e grava a conta demo e a real no .env. Retorna erro em texto, se houver."""
+    global detected_accounts
+    try:
+        accounts = await list_accounts(settings)
+    except AuthError as e:
+        return str(e)
+    detected_accounts = accounts
+    values = {}
+    for mode in ("demo", "real"):
+        current = settings.credentials(mode)[0]
+        ids = {a["account_id"] for a in accounts if a["account_type"] == mode}
+        if current not in ids:
+            values[f"DERIV_{mode.upper()}_ACCOUNT_ID"] = pick_account(accounts, mode)
+    if values:
+        update_env_file(ENV_PATH, values, template=ENV_PATH + ".example")
+    if not accounts:
+        return "O token não tem nenhuma conta de opções"
+    return ""
+
+
 class ConfigBody(BaseModel):
     app_id: str = ""
-    demo_account: str = ""
-    demo_token: str = ""  # vazio = manter o atual
-    real_account: str = ""
-    real_token: str = ""  # vazio = manter o atual
+    token: str = ""  # vazio = manter o atual
+    demo_account: str | None = None  # escolha manual entre as contas detectadas
+    real_account: str | None = None
     enable_real: bool = False
     real_max_order: float = 0.0
-    clear_demo_token: bool = False
-    clear_real_token: bool = False
 
 
 @app.get("/api/config")
@@ -153,31 +171,39 @@ async def get_config(request: Request):
 
 @app.post("/api/config")
 async def save_config(body: ConfigBody, request: Request):
-    """Grava no .env local. Os tokens nunca voltam inteiros para o navegador."""
+    """Grava App ID e token no .env local e descobre sozinho as contas demo e real.
+    O token nunca volta inteiro para o navegador."""
     local_only(request)
-    for value in (body.app_id, body.demo_account, body.real_account):
-        if not ID_RE.fullmatch(value.strip()):
-            raise HTTPException(400, "App ID e contas aceitam só letras, números, _ e -")
-    for value in (body.demo_token, body.real_token):
-        if not TOKEN_RE.fullmatch(value.strip()):
-            raise HTTPException(400, "Token com caracteres inválidos")
+    if not ID_RE.fullmatch(body.app_id.strip()) or not TOKEN_RE.fullmatch(body.token.strip()):
+        raise HTTPException(400, "App ID ou token com caracteres inválidos")
+    for value in (body.demo_account, body.real_account):
+        if value is not None and not ID_RE.fullmatch(value.strip()):
+            raise HTTPException(400, "ID de conta inválido")
     if not math.isfinite(body.real_max_order) or body.real_max_order < 0:
         raise HTTPException(400, "Teto por ordem inválido")
     if body.enable_real and body.real_max_order <= 0:
         raise HTTPException(400, "Para habilitar o modo real, defina um teto por ordem maior que zero")
     values = {
         "DERIV_APP_ID": body.app_id.strip(),
-        "DERIV_DEMO_ACCOUNT_ID": body.demo_account.strip(),
-        "DERIV_REAL_ACCOUNT_ID": body.real_account.strip(),
         "DERIV_ENABLE_REAL": "true" if body.enable_real else "false",
         "DERIV_REAL_MAX_ORDER": f"{body.real_max_order:g}",
     }
-    if body.demo_token.strip() or body.clear_demo_token:
-        values["DERIV_DEMO_TOKEN"] = "" if body.clear_demo_token else body.demo_token.strip()
-    if body.real_token.strip() or body.clear_real_token:
-        values["DERIV_REAL_TOKEN"] = "" if body.clear_real_token else body.real_token.strip()
+    if body.token.strip():
+        values.update({"DERIV_TOKEN": body.token.strip(), "DERIV_DEMO_TOKEN": "", "DERIV_REAL_TOKEN": ""})
+    if body.demo_account is not None:
+        values["DERIV_DEMO_ACCOUNT_ID"] = body.demo_account.strip()
+    if body.real_account is not None:
+        values["DERIV_REAL_ACCOUNT_ID"] = body.real_account.strip()
     update_env_file(ENV_PATH, values, template=ENV_PATH + ".example")
     settings.app_id = values["DERIV_APP_ID"]
     settings.enable_real = body.enable_real
     settings.real_max_order = body.real_max_order
-    return JSONResponse(_config_view(), headers={"Cache-Control": "no-store"})
+    error = await _detect_and_save() if settings.app_id and _config_view()["token"] else ""
+    return JSONResponse(_config_view(error), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/config/detect")
+async def detect_accounts(request: Request):
+    local_only(request)
+    error = await _detect_and_save()
+    return JSONResponse(_config_view(error), headers={"Cache-Control": "no-store"})
