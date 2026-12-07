@@ -11,6 +11,19 @@ Independent implementation of an OFFICE_AI-inspired workspace for the official D
 
 Public market data works without credentials. Create an application and personal access token (PAT) with the necessary scopes at the official Deriv developer portal. Configure the account ID and token independently per demo and real mode. Start with demo. Real mode is off by default; no automatic order submission is implemented. Do not commit credentials.
 
+## Motor do robô (etapa 1)
+
+O motor roda no servidor Python, não no navegador. Nesta etapa ele **só observa e registra**: não envia nenhuma ordem.
+
+- Coleta histórico e ticks ao vivo dos ativos em `BOT_SYMBOLS` e monta velas de 1 e 5 minutos.
+- Em modo demo (ou real, se habilitado), sincroniza as operações fechadas da conta (profit table), inclusive as feitas à mão na interface.
+- Tudo fica em SQLite (`BOT_DB_PATH`, padrão `data/deriv_ia.db`): tabelas `ticks`, `candles` e `trades`. É a base de onde o robô vai aprender.
+- Reconecta sozinho com espera crescente se a conexão cair.
+
+Rodar só o motor: `.venv\Scripts\python -m bot`. Ou, com o servidor no ar, usar a API local: `POST /api/bot/start` (`{"mode": "demo", "symbols": ["R_100"]}`), `POST /api/bot/stop`, `GET /api/bot/status`, `GET /api/data/candles?symbol=R_100&granularity=60`, `GET /api/data/ticks`, `GET /api/data/trades`, `GET /api/data/stats`. `BOT_AUTOSTART=true` liga o motor junto com o servidor.
+
+Testes: `pip install -r requirements-dev.txt` e `python -m pytest tests`.
+
 ## Implemented
 - Public/demo/real connection using the current REST OTP and WebSocket API.
 - Active market discovery, contract types returned by contracts_for, tick history and live updates.

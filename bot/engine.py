@@ -1,0 +1,179 @@
+"""Motor que roda no servidor: coleta ticks/velas e sincroniza operações fechadas.
+
+Etapa 1 só observa e registra. Ele não envia ordens de compra.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any, Callable
+
+from .auth import AuthError, check_mode_allowed, get_ws_url
+from .candles import CandleBuilder
+from .config import CANDLE_GRANULARITIES, Settings
+from .deriv_ws import DerivWS
+from .storage import Storage
+
+log = logging.getLogger("deriv_ia.engine")
+
+
+class Engine:
+    def __init__(self, settings: Settings, storage: Storage, ws_factory: Callable[..., DerivWS] = DerivWS, url_provider=get_ws_url):
+        self.settings = settings
+        self.storage = storage
+        self._ws_factory = ws_factory
+        self._url_provider = url_provider
+        self._task: asyncio.Task | None = None
+        self._ws: DerivWS | None = None
+        self._builders: dict[tuple[str, int], CandleBuilder] = {}
+        self.mode = settings.mode
+        self.symbols = list(settings.symbols)
+        self.account = ""
+        self.state = "parado"
+        self.last_error = ""
+        self.last_tick: dict[str, dict[str, Any]] = {}
+        self.ticks_saved = 0
+        self.trades_synced = 0
+        self.started_at: float | None = None
+
+    # ---- controle ----
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def start(self, mode: str | None = None, symbols: list[str] | None = None) -> None:
+        if self.running:
+            raise RuntimeError("O motor já está rodando")
+        mode = (mode or self.mode).lower()
+        check_mode_allowed(mode, self.settings)
+        self.mode = mode
+        if symbols:
+            self.symbols = [s for s in symbols if s]
+        self.last_error = ""
+        self.started_at = time.time()
+        self._task = asyncio.create_task(self._run_forever())
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        if self._ws:
+            await self._ws.close()
+        self.state = "parado"
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "running": self.running,
+            "state": self.state,
+            "mode": self.mode,
+            "account": self.account,
+            "symbols": self.symbols,
+            "last_tick": self.last_tick,
+            "ticks_saved": self.ticks_saved,
+            "trades_synced": self.trades_synced,
+            "last_error": self.last_error,
+            "started_at": self.started_at,
+            "trading": False,  # etapa 1: sem ordens automáticas
+        }
+
+    # ---- laço principal com reconexão ----
+    async def _run_forever(self) -> None:
+        delay = 2.0
+        while True:
+            try:
+                await self._session()
+                delay = 2.0
+            except asyncio.CancelledError:
+                raise
+            except AuthError as e:
+                self.state, self.last_error = "erro", str(e)
+                log.error("Autenticação: %s", e)
+                if e.status in (400, 403, 503):
+                    return  # configuração errada: não adianta insistir
+            except Exception as e:  # queda de rede, erro da API etc.
+                self.last_error = f"{type(e).__name__}: {e}"
+                log.warning("Sessão caiu: %s", self.last_error)
+            self.state = "reconectando"
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60.0)
+
+    async def _session(self) -> None:
+        self.state = "conectando"
+        url, self.account = await self._url_provider(self.mode, self.settings)
+        ws = self._ws_factory(url, on_message=self._on_message)
+        self._ws = ws
+        await ws.connect()
+        try:
+            for symbol in self.symbols:
+                await self._backfill(ws, symbol)
+                await ws.request({"ticks": symbol, "subscribe": 1})
+            self.state = "coletando"
+            while not ws.closed.is_set():
+                if self.mode != "public":
+                    await self.sync_trades(ws)
+                try:
+                    await asyncio.wait_for(ws.closed.wait(), self.settings.sync_interval)
+                except asyncio.TimeoutError:
+                    pass
+            raise ConnectionError("Conexão com a Deriv encerrada")
+        finally:
+            await ws.close()
+
+    async def _backfill(self, ws: DerivWS, symbol: str) -> None:
+        count = max(1, min(self.settings.history_count, 5000))
+        hist = await ws.request({"ticks_history": symbol, "end": "latest", "count": count, "style": "ticks"})
+        h = hist.get("history") or {}
+        rows = list(zip(h.get("times") or [], h.get("prices") or []))
+        self.ticks_saved += self.storage.add_ticks(symbol, rows)
+        for g in CANDLE_GRANULARITIES:
+            res = await ws.request({"ticks_history": symbol, "end": "latest", "count": count, "style": "candles", "granularity": g})
+            candles = res.get("candles") or []
+            self.storage.upsert_candles(symbol, g, ((c["epoch"], c["open"], c["high"], c["low"], c["close"]) for c in candles))
+            if candles:  # continua a última vela (ainda aberta) a partir dos ticks ao vivo
+                last = candles[-1]
+                b = CandleBuilder(g)
+                b.add(int(last["epoch"]), float(last["open"]))
+                b.current.high, b.current.low, b.current.close = float(last["high"]), float(last["low"]), float(last["close"])
+                self._builders[(symbol, g)] = b
+
+    # ---- mensagens ao vivo ----
+    def _on_message(self, msg: dict[str, Any]) -> None:
+        if msg.get("msg_type") != "tick":
+            return
+        tick = msg.get("tick") or {}
+        symbol, epoch, quote = tick.get("symbol"), tick.get("epoch"), tick.get("quote")
+        if symbol is None or epoch is None or quote is None:
+            return
+        epoch, quote = int(epoch), float(quote)
+        self.ticks_saved += self.storage.add_ticks(symbol, [(epoch, quote)])
+        self.last_tick[symbol] = {"epoch": epoch, "quote": quote}
+        for g in CANDLE_GRANULARITIES:
+            b = self._builders.setdefault((symbol, g), CandleBuilder(g))
+            closed, current = b.add(epoch, quote)
+            rows = [closed] if closed else []
+            rows.append(current)
+            self.storage.upsert_candles(symbol, g, ((c.epoch, c.open, c.high, c.low, c.close) for c in rows))
+
+    # ---- operações fechadas (manuais ou futuras automáticas) ----
+    async def sync_trades(self, ws: DerivWS) -> int:
+        since = self.storage.last_sell_time(self.mode, self.account)
+        payload: dict[str, Any] = {"profit_table": 1, "description": 1, "limit": 500, "sort": "ASC"}
+        if since:
+            payload["date_from"] = str(since)
+        total, offset = 0, 0
+        while True:
+            res = await ws.request({**payload, "offset": offset})
+            txs = (res.get("profit_table") or {}).get("transactions") or []
+            for tx in txs:
+                if self.storage.upsert_trade(self.mode, self.account, tx):
+                    total += 1
+            if len(txs) < 500:
+                break
+            offset += 500
+        self.trades_synced += total
+        return total

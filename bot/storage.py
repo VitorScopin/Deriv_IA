@@ -1,0 +1,165 @@
+"""Banco SQLite com ticks, velas e operações. É a memória de onde o robô vai aprender."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from typing import Any, Iterable
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS ticks (
+    symbol TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    quote REAL NOT NULL,
+    PRIMARY KEY (symbol, epoch)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS candles (
+    symbol TEXT NOT NULL,
+    granularity INTEGER NOT NULL,
+    epoch INTEGER NOT NULL,
+    open REAL NOT NULL,
+    high REAL NOT NULL,
+    low REAL NOT NULL,
+    close REAL NOT NULL,
+    PRIMARY KEY (symbol, granularity, epoch)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS trades (
+    contract_id INTEGER PRIMARY KEY,
+    mode TEXT NOT NULL,
+    account TEXT NOT NULL,
+    symbol TEXT,
+    contract_type TEXT,
+    buy_price REAL,
+    sell_price REAL,
+    payout REAL,
+    profit REAL,
+    purchase_time INTEGER,
+    sell_time INTEGER,
+    longcode TEXT,
+    source TEXT NOT NULL DEFAULT 'sync',
+    strategy TEXT,
+    raw TEXT
+);
+CREATE INDEX IF NOT EXISTS trades_sell_time ON trades (mode, account, sell_time);
+"""
+
+
+def _num(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class Storage:
+    def __init__(self, path: str):
+        if path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._lock = threading.Lock()
+        with self._lock:
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+    # ---- ticks e velas ----
+    def add_ticks(self, symbol: str, rows: Iterable[tuple[int, float]]) -> int:
+        with self._lock, self._db:
+            cur = self._db.executemany(
+                "INSERT OR IGNORE INTO ticks (symbol, epoch, quote) VALUES (?, ?, ?)",
+                ((symbol, int(e), float(q)) for e, q in rows),
+            )
+            return cur.rowcount
+
+    def upsert_candles(self, symbol: str, granularity: int, rows: Iterable[tuple[int, float, float, float, float]]) -> None:
+        with self._lock, self._db:
+            self._db.executemany(
+                "INSERT INTO candles (symbol, granularity, epoch, open, high, low, close) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (symbol, granularity, epoch) DO UPDATE SET "
+                "high = max(high, excluded.high), low = min(low, excluded.low), close = excluded.close",
+                ((symbol, granularity, int(e), float(o), float(h), float(l), float(c)) for e, o, h, l, c in rows),
+            )
+
+    def recent_ticks(self, symbol: str, limit: int = 500) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT epoch, quote FROM ticks WHERE symbol = ? ORDER BY epoch DESC LIMIT ?", (symbol, limit)
+            ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def recent_candles(self, symbol: str, granularity: int = 60, limit: int = 500) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT epoch, open, high, low, close FROM candles WHERE symbol = ? AND granularity = ? "
+                "ORDER BY epoch DESC LIMIT ?",
+                (symbol, granularity, limit),
+            ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    # ---- operações ----
+    def upsert_trade(self, mode: str, account: str, tx: dict[str, Any], source: str = "sync", strategy: str | None = None) -> bool:
+        contract_id = _int(tx.get("contract_id"))
+        if contract_id is None:
+            return False
+        buy, sell = _num(tx.get("buy_price")), _num(tx.get("sell_price"))
+        profit = _num(tx.get("profit"))
+        if profit is None and buy is not None and sell is not None:
+            profit = round(sell - buy, 8)
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO trades (contract_id, mode, account, symbol, contract_type, buy_price, sell_price, payout, "
+                "profit, purchase_time, sell_time, longcode, source, strategy, raw) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (contract_id) DO UPDATE SET sell_price = excluded.sell_price, profit = excluded.profit, "
+                "sell_time = excluded.sell_time, payout = coalesce(excluded.payout, payout), raw = excluded.raw, "
+                "strategy = coalesce(strategy, excluded.strategy)",
+                (
+                    contract_id, mode, account,
+                    tx.get("underlying_symbol") or tx.get("symbol"),
+                    tx.get("contract_type"),
+                    buy, sell, _num(tx.get("payout")), profit,
+                    _int(tx.get("purchase_time")), _int(tx.get("sell_time")),
+                    tx.get("longcode"), source, strategy, json.dumps(tx, ensure_ascii=False),
+                ),
+            )
+        return True
+
+    def last_sell_time(self, mode: str, account: str) -> int | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT max(sell_time) AS t FROM trades WHERE mode = ? AND account = ?", (mode, account)
+            ).fetchone()
+        return row["t"]
+
+    def recent_trades(self, limit: int = 100) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT contract_id, mode, account, symbol, contract_type, buy_price, sell_price, payout, profit, "
+                "purchase_time, sell_time, longcode, source, strategy FROM trades "
+                "ORDER BY coalesce(sell_time, purchase_time) DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            ticks = self._db.execute("SELECT symbol, count(*) AS n, max(epoch) AS last FROM ticks GROUP BY symbol").fetchall()
+            trades = self._db.execute(
+                "SELECT mode, contract_type, count(*) AS n, sum(profit > 0) AS wins, round(sum(profit), 2) AS profit "
+                "FROM trades WHERE sell_time IS NOT NULL GROUP BY mode, contract_type"
+            ).fetchall()
+        return {"ticks": [dict(r) for r in ticks], "trades": [dict(r) for r in trades]}

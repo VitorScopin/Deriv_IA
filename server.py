@@ -1,45 +1,103 @@
-"""Local-only OTP bootstrap; permanent tokens never reach the browser."""
-import os
-import re
-import math
+"""Servidor local: OTP para a interface e controle do motor do robô.
+Tokens permanentes nunca chegam ao navegador."""
+from contextlib import asynccontextmanager
 from typing import Literal
-from urllib.parse import urlsplit, parse_qs
-import httpx
-from dotenv import load_dotenv
-from fastapi import FastAPI, Request, HTTPException
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-load_dotenv()
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+from pydantic import BaseModel, Field
+
+from bot.auth import AuthError, get_ws_url
+from bot.config import Settings
+from bot.engine import Engine
+from bot.storage import Storage
+
 ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173"}
+settings = Settings()
+storage = Storage(settings.db_path)
+engine = Engine(settings, storage)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if settings.autostart:
+        try:
+            engine.start()
+        except (AuthError, RuntimeError):
+            pass
+    yield
+    await engine.stop()
+    storage.close()
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+def local_only(request: Request) -> None:
+    if not request.client or request.client.host not in {"127.0.0.1", "::1"} or request.headers.get("origin") not in ORIGINS or request.headers.get("x-deriv-office") != "1":
+        raise HTTPException(403, "Somente aplicação local")
+
 
 @app.post("/api/session/{mode}")
 async def session(mode: Literal["demo", "real"], request: Request):
-    if not request.client or request.client.host not in {"127.0.0.1", "::1"} or request.headers.get("origin") not in ORIGINS or request.headers.get("x-deriv-office") != "1":
-        raise HTTPException(403, "Somente aplicação local")
-    ceiling = 0.0
-    if mode == "real":
-        try:
-            ceiling = float(os.getenv("DERIV_REAL_MAX_ORDER", "0"))
-        except ValueError:
-            ceiling = 0
-        if os.getenv("DERIV_ENABLE_REAL", "false").lower() != "true" or not math.isfinite(ceiling) or ceiling <= 0:
-            raise HTTPException(403, "Modo real bloqueado na configuração local")
-    prefix = "DERIV_" + mode.upper()
-    account = os.getenv(prefix + "_ACCOUNT_ID", "").strip()
-    token = os.getenv(prefix + "_TOKEN", "").strip()
-    app_id = os.getenv("DERIV_APP_ID", "").strip()
-    if not token or not app_id or not re.fullmatch(r"[A-Za-z0-9_-]{3,64}", account):
-        raise HTTPException(503, "Configure App ID, conta e token em .env")
+    local_only(request)
     try:
-        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
-            response = await client.post(f"https://api.derivws.com/trading/v1/options/accounts/{account}/otp", headers={"Authorization": f"Bearer {token}", "Deriv-App-ID": app_id})
-        response.raise_for_status()
-        url = response.json()["data"]["url"]
-        p = urlsplit(url)
-        if p.scheme != "wss" or p.netloc != "api.derivws.com" or p.path != f"/trading/v1/options/ws/{mode}" or not parse_qs(p.query).get("otp"):
-            raise HTTPException(502, "Conta não corresponde ao ambiente solicitado")
-    except HTTPException:
-        raise
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
-        raise HTTPException(502, "Falha na autenticação Deriv: confira ID, permissões e token") from None
+        url, account = await get_ws_url(mode, settings)
+    except AuthError as e:
+        raise HTTPException(e.status, str(e)) from None
+    ceiling = settings.real_max_order if mode == "real" else 0.0
     return JSONResponse({"url": url, "account": account, "max_order": ceiling}, headers={"Cache-Control": "no-store"})
+
+
+class StartBody(BaseModel):
+    mode: Literal["public", "demo", "real"] = "public"
+    symbols: list[str] = Field(default_factory=list, max_length=20)
+
+
+@app.get("/api/bot/status")
+async def bot_status(request: Request):
+    local_only(request)
+    return engine.status()
+
+
+@app.post("/api/bot/start")
+async def bot_start(body: StartBody, request: Request):
+    local_only(request)
+    try:
+        engine.start(body.mode, [s.strip() for s in body.symbols if s.strip()] or None)
+    except AuthError as e:
+        raise HTTPException(e.status, str(e)) from None
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from None
+    return engine.status()
+
+
+@app.post("/api/bot/stop")
+async def bot_stop(request: Request):
+    local_only(request)
+    await engine.stop()
+    return engine.status()
+
+
+@app.get("/api/data/candles")
+async def data_candles(symbol: str, request: Request, granularity: int = 60, limit: int = 300):
+    local_only(request)
+    return storage.recent_candles(symbol, granularity, max(1, min(limit, 5000)))
+
+
+@app.get("/api/data/ticks")
+async def data_ticks(symbol: str, request: Request, limit: int = 300):
+    local_only(request)
+    return storage.recent_ticks(symbol, max(1, min(limit, 5000)))
+
+
+@app.get("/api/data/trades")
+async def data_trades(request: Request, limit: int = 100):
+    local_only(request)
+    return storage.recent_trades(max(1, min(limit, 1000)))
+
+
+@app.get("/api/data/stats")
+async def data_stats(request: Request):
+    local_only(request)
+    return storage.stats()
