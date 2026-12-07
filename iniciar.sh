@@ -7,7 +7,7 @@ command -v npm >/dev/null || { echo "Instale o Node.js 22+"; exit 1; }
 [ -x .venv/bin/python ] || python3 -m venv .venv
 .venv/bin/python -m pip install -q --disable-pip-version-check -r requirements.txt
 [ -f .env ] || cp .env.example .env
-[ -d node_modules/vite ] || npm install
+npm install --no-audit --no-fund
 .venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null' EXIT

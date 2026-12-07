@@ -13,6 +13,7 @@ from .auth import AuthError, check_mode_allowed, get_ws_url
 from .candles import CandleBuilder
 from .config import CANDLE_GRANULARITIES, Settings
 from .deriv_ws import DerivWS
+from .predict import Predictor
 from .storage import Storage
 
 log = logging.getLogger("deriv_ia.engine")
@@ -36,6 +37,7 @@ class Engine:
         self.ticks_saved = 0
         self.trades_synced = 0
         self.started_at: float | None = None
+        self.predictors: dict[str, Predictor] = {}
 
     # ---- controle ----
     @property
@@ -64,7 +66,34 @@ class Engine:
                 pass
         if self._ws:
             await self._ws.close()
+        self.save_models()
         self.state = "parado"
+
+    def save_models(self) -> None:
+        for symbol, pred in self.predictors.items():
+            rows, pred.resolved_log = pred.resolved_log, []
+            self.storage.add_predictions(symbol, pred.horizon, rows)
+            if pred.epochs:
+                self.storage.save_model(symbol, pred.state(), int(pred.epochs[-1]))
+
+    async def watch(self, symbol: str) -> None:
+        """Passa a acompanhar (e prever) mais um ativo. Liga o motor em modo público se estiver parado."""
+        symbol = symbol.strip()
+        if not symbol:
+            return
+        if not self.running:
+            self.start(self.mode if self.mode in ("public", "demo") else "public", [*self.symbols, symbol] if symbol not in self.symbols else None)
+            return
+        if symbol in self.symbols:
+            return
+        self.symbols.append(symbol)
+        ws = self._ws
+        if ws and self.state == "coletando" and not ws.closed.is_set():
+            await self._backfill(ws, symbol)
+            await ws.request({"ticks": symbol, "subscribe": 1})
+
+    def predictor(self, symbol: str) -> Predictor | None:
+        return self.predictors.get(symbol)
 
     def status(self) -> dict[str, Any]:
         return {
@@ -130,6 +159,16 @@ class Engine:
         h = hist.get("history") or {}
         rows = list(zip(h.get("times") or [], h.get("prices") or []))
         self.ticks_saved += self.storage.add_ticks(symbol, rows)
+        if symbol not in self.predictors:  # prepara o previsor com o histórico guardado + o recém-baixado
+            pred = Predictor(symbol, horizon=self.settings.horizon)
+            try:
+                pred.pip_size = int(hist.get("pip_size") or 2)
+            except (TypeError, ValueError):
+                pass
+            pred.load_state(self.storage.load_model(symbol))
+            stored = [(r["epoch"], r["quote"]) for r in self.storage.recent_ticks(symbol, 5000)]
+            await asyncio.to_thread(pred.warm_up, stored)
+            self.predictors[symbol] = pred
         for g in CANDLE_GRANULARITIES:
             res = await ws.request({"ticks_history": symbol, "end": "latest", "count": count, "style": "candles", "granularity": g})
             candles = res.get("candles") or []
@@ -152,6 +191,13 @@ class Engine:
         epoch, quote = int(epoch), float(quote)
         self.ticks_saved += self.storage.add_ticks(symbol, [(epoch, quote)])
         self.last_tick[symbol] = {"epoch": epoch, "quote": quote}
+        pred = self.predictors.get(symbol)
+        if pred is not None and (not pred.epochs or epoch > pred.epochs[-1]):
+            pred.on_tick(epoch, quote)
+            if len(pred.resolved_log) >= 25:
+                rows, pred.resolved_log = pred.resolved_log, []
+                self.storage.add_predictions(symbol, pred.horizon, rows)
+                self.storage.save_model(symbol, pred.state(), epoch)
         for g in CANDLE_GRANULARITIES:
             b = self._builders.setdefault((symbol, g), CandleBuilder(g))
             closed, current = b.add(epoch, quote)

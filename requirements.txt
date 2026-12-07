@@ -3,3 +3,4 @@ uvicorn>=0.34,<1
 httpx>=0.27,<1
 python-dotenv>=1,<2
 websockets>=13,<16
+numpy>=1.26,<3

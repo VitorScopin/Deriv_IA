@@ -86,6 +86,32 @@ async def bot_stop(request: Request):
     return engine.status()
 
 
+class WatchBody(BaseModel):
+    symbol: str = Field(min_length=2, max_length=30, pattern=r"^\w+$")
+
+
+@app.post("/api/bot/watch")
+async def bot_watch(body: WatchBody, request: Request):
+    """Pede ao motor para acompanhar e prever este ativo (liga o motor em modo público se preciso)."""
+    local_only(request)
+    try:
+        await engine.watch(body.symbol)
+    except AuthError as e:
+        raise HTTPException(e.status, str(e)) from None
+    return engine.status()
+
+
+@app.get("/api/predict")
+async def predict(symbol: str, request: Request, recent: int = 300):
+    local_only(request)
+    pred = engine.predictor(symbol)
+    if pred is None:
+        return {"symbol": symbol, "ready": False, "engine": engine.status()["state"]}
+    data = pred.snapshot(max(10, min(recent, 2000)))
+    data["engine"] = engine.status()["state"]
+    return data
+
+
 @app.get("/api/data/candles")
 async def data_candles(symbol: str, request: Request, granularity: int = 60, limit: int = 300):
     local_only(request)

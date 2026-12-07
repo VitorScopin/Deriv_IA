@@ -43,6 +43,23 @@ CREATE TABLE IF NOT EXISTS trades (
     strategy TEXT,
     raw TEXT
 );
+CREATE TABLE IF NOT EXISTS predictions (
+    symbol TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    horizon INTEGER NOT NULL,
+    price REAL NOT NULL,
+    outcome_price REAL NOT NULL,
+    up INTEGER NOT NULL,
+    p_up REAL NOT NULL,
+    probs TEXT NOT NULL,
+    PRIMARY KEY (symbol, epoch, horizon)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS model_state (
+    symbol TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    updated INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS trades_sell_time ON trades (mode, account, sell_time);
 """
 
@@ -163,3 +180,28 @@ class Storage:
                 "FROM trades WHERE sell_time IS NOT NULL GROUP BY mode, contract_type"
             ).fetchall()
         return {"ticks": [dict(r) for r in ticks], "trades": [dict(r) for r in trades]}
+
+    # ---- previsões e modelo ----
+    def add_predictions(self, symbol: str, horizon: int, rows: list[dict]) -> None:
+        if not rows:
+            return
+        with self._lock, self._db:
+            self._db.executemany(
+                "INSERT OR REPLACE INTO predictions (symbol, epoch, horizon, price, outcome_price, up, p_up, probs) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                ((symbol, r["epoch"], horizon, r["price"], r["outcome_price"], int(r["up"]), r["p_up"],
+                  json.dumps(r["probs"])) for r in rows),
+            )
+
+    def save_model(self, symbol: str, state: dict, now: int) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO model_state (symbol, state, updated) VALUES (?, ?, ?) "
+                "ON CONFLICT (symbol) DO UPDATE SET state = excluded.state, updated = excluded.updated",
+                (symbol, json.dumps(state), now),
+            )
+
+    def load_model(self, symbol: str) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT state FROM model_state WHERE symbol = ?", (symbol,)).fetchone()
+        return json.loads(row["state"]) if row else None

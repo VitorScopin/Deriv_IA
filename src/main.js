@@ -1,54 +1,92 @@
 import './style.css';
 import {Client} from './client.js';
-import {office} from './office.js';
-document.querySelector('#app').innerHTML=`
-<aside><div class="brand">DERIV<span> IA</span><small>TRADING OFFICE / 01</small></div><p class="muted">WORKSPACE</p><a href="#terminal">Terminal</a><a href="#positions">Posições e histórico</a><a href="#office">Escritório 3D</a><a href="#agents">Análise de mercado</a><a href="#settings">Configurações</a><p class="muted">PLATAFORMAS</p><a href="https://app.deriv.com/" target="_blank" rel="noopener noreferrer">Deriv Trader ↗</a><a href="https://deriv.com/" target="_blank" rel="noopener noreferrer">MT5 / cTrader ↗</a><small>CFDs: acesso externo, sem execução integrada.</small></aside>
-<main><header><div><div class="eyebrow">MARKET INTELLIGENCE</div><h1>Central de negociação</h1></div><div class="connection"><select id="mode"><option value="public">Mercado público</option><option value="demo">DEMONSTRATIVO</option><option value="real">REAL — capital em risco</option></select><button id="connect">Conectar</button><button id="disconnect" class="secondary">Desconectar</button><span id="status">Offline</span></div></header>
-<div id="notice" role="status">Selecione o ambiente. Nenhuma ordem é automática.</div>
-<div class="metrics"><article>AMBIENTE<strong id="environment">Público</strong><small id="account">Sem conta</small></article><article>SALDO<strong id="balance">—</strong><small>Saldo informado pela Deriv</small></article><article>COTAÇÃO<strong id="quote">—</strong><small id="marketTime">Sem dados</small></article></div>
-<section id="terminal" class="grid"><article><h2>Mercado ao vivo</h2><label>Ativo<select id="symbol" disabled></select></label><canvas id="chart" width="900" height="300"></canvas><p class="muted">Histórico e ticks oficiais · não é previsão</p><div id="analysis">Aguardando dados.</div></article>
-<article><h2>Ticket de contrato</h2><label>Contrato<select id="contract" disabled></select></label><label>Valor<input id="amount" type="number" min="0.01" step="0.01" value="1"></label><label>Base<select id="basis"><option value="stake">Stake</option><option value="payout">Payout</option></select></label><div class="inline"><label>Duração (opcional)<input id="duration" type="number" min="1" value="5"></label><label>Unidade<select id="unit"><option value="t">Ticks</option><option value="s">Segundos</option><option value="m">Minutos</option><option value="h">Horas</option><option value="d">Dias</option></select></label></div><details><summary>Parâmetros avançados</summary><p class="muted">JSON opcional: barrier, barrier2, multiplier, growth_rate, limit_order, cancellation, date_expiry. Deixe duração vazia para contratos sem duração.</p><textarea id="extra" rows="4">{}</textarea><pre id="metadata"></pre></details><button id="propose" disabled>Solicitar cotação</button><div id="proposal">Nenhuma proposta</div><button id="buy" disabled>Confirmar compra manual</button></article></section>
-<section id="positions"><article><div class="row"><h2>Carteira e histórico</h2><div><button id="portfolio" disabled>Posições</button><button id="profit" disabled>Lucros / perdas</button><button id="statement" disabled>Extrato</button></div></div><div id="positionsList">Conecte uma conta.</div><pre id="history"></pre></article></section>
-<section id="office"><article><h2>Escritório virtual</h2><div id="scene"></div></article></section>
-<section id="agents"><div class="agents"><article><h3>NEXUS / Coordenação</h3><p id="nexus">Aguardando conexão.</p></article><article><h3>ATLAS / Análise técnica</h3><p id="atlas">Aguardando preços.</p></article><article><h3>ORION / Volatilidade</h3><p id="orion">Aguardando série de preços.</p></article><article><h3>FORGE / Integridade</h3><p id="forge">Execução manual; sem previsão autônoma.</p></article></div></section><section id="settings"><article><h2>Configurações da Deriv</h2><p class="muted">Crie o App ID e o token (PAT) no portal oficial de desenvolvedores da Deriv. Basta isso: o app descobre sozinho qual conta é demo e qual é real. Os dados ficam só no arquivo .env do seu computador e o token nunca volta inteiro para esta tela. Deixe o token em branco para manter o atual. Comece pela conta demo.</p><form id="configForm" autocomplete="off"><div class="inline"><label>App ID<input id="cfgApp" maxlength="64"></label><label>Token<input id="cfgToken" type="password" maxlength="512" autocomplete="new-password"></label></div><button id="cfgSave" type="submit">Salvar e detectar contas</button><span id="cfgStatus" class="muted"></span><div class="inline"><label>Conta demo<select id="cfgDemo"></select></label><label>Conta real<select id="cfgReal"></select></label></div><details><summary>Modo real (capital em risco)</summary><label>Teto por ordem no modo real<input id="cfgMax" type="number" min="0" step="0.01" value="0"></label><label class="check"><input id="cfgEnableReal" type="checkbox"> Habilitar modo real</label></details></form></article></section><footer>DERIV IA · Ferramenta independente, sem vínculo oficial. Perdas são possíveis. Nenhum retorno garantido.</footer></main>`;
+import {layout} from './layout.js';
+import {realChart,predictionChart} from './charts.js';
+
+document.querySelector('#app').innerHTML=layout;
 const $=id=>document.getElementById(id);
 const show=(id,text)=>{$(id).textContent=text};
 const err=e=>show('notice',e.message||String(e));
 const run=fn=>async()=>{try{await fn()}catch(e){err(e)}};
-let client, generation=0,mode='public',ready=false,currency='',account='',maxOrder=0,proposal=null,prices=[],tickSub=null,symbolRevision=0,executing=false,uncertain=false,contractRows=[];
+const pct=v=>v==null?'—':(v*100).toFixed(1)+'%';
+const real=realChart($('realChart')),forecast=predictionChart($('predChart'));
+let client,generation=0,mode='public',ready=false,currency='',account='',maxOrder=0,proposal=null,subs=[],symbolRevision=0,executing=false,uncertain=false,contractRows=[];
+
+// ---------- servidor local ----------
+async function api(path,options={}){const res=await fetch(path,{...options,headers:{'X-Deriv-Office':'1','Content-Type':'application/json',...(options.headers||{})}});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.detail?.[0]?.msg||data.detail||'Falha no servidor local');return data}
+
+// ---------- estado da interface ----------
 function resetProposal(){proposal=null;show('proposal','Nenhuma proposta válida');$('buy').disabled=true}
-function ui(){const auth=ready&&mode!=='public';for(const id of ['portfolio','profit','statement'])$(id).disabled=!auth;for(const id of ['symbol','contract','propose'])$(id).disabled=!ready;$('buy').disabled=!auth||!proposal||executing||uncertain;}
-function clearAccount(){ready=false;currency='';account='';maxOrder=0;prices=[];tickSub=null;uncertain=false;executing=false;contractRows=[];$('symbol').replaceChildren();$('contract').replaceChildren();show('balance','—');show('quote','—');show('marketTime','Sem dados');show('account','Sem conta');show('history','');show('positionsList','Conecte uma conta.');resetProposal();ui();draw()}
+function ui(){const auth=ready&&mode!=='public';for(const id of ['portfolio','profit','statement'])$(id).disabled=!auth;for(const id of ['symbol','contract','propose'])$(id).disabled=!ready;$('buy').disabled=!auth||!proposal||executing||uncertain;$('status').dataset.on=ready?'1':''}
+function clearAccount(){ready=false;currency='';account='';maxOrder=0;subs=[];uncertain=false;executing=false;contractRows=[];$('symbol').replaceChildren();$('contract').replaceChildren();show('balance','—');show('quote','—');show('marketTime','Sem dados');show('account','Sem conta');show('history','');show('positionsList','Conecte uma conta.');resetProposal();real.clear();ui()}
 function request(payload){if(!client||!ready)throw Error('Conecte à Deriv');return client.request(payload)}
 function options(el,rows,value,label){el.replaceChildren(...rows.map(r=>{const o=document.createElement('option');o.value=value(r);o.textContent=label(r);return o}))}
-async function loadSymbols(){const g=generation;const m=await request({active_symbols:'brief'});if(g!==generation)return;const rows=m.active_symbols||[];options($('symbol'),rows,r=>r.underlying_symbol,r=>r.underlying_symbol_name+' / '+r.market);if(rows.length)await loadSymbol()}
-async function loadSymbol(){const rev=++symbolRevision;const g=generation;const symbol=$('symbol').value;resetProposal();contractRows=[];$('contract').replaceChildren();prices=[];draw();if(tickSub){const sub=tickSub;tickSub=null;await request({forget:sub}).catch(()=>{})}if(!symbol)return;
+
+// ---------- mercado ----------
+async function loadSymbols(){const g=generation;const m=await request({active_symbols:'brief'});if(g!==generation)return;const rows=m.active_symbols||[];options($('symbol'),rows,r=>r.underlying_symbol,r=>r.underlying_symbol_name+' · '+r.market);const saved=localStorage.getItem('symbol');if(saved&&rows.some(r=>r.underlying_symbol===saved))$('symbol').value=saved;if(rows.length)await loadSymbol()}
+async function loadSymbol(){const rev=++symbolRevision;const g=generation;const symbol=$('symbol').value;localStorage.setItem('symbol',symbol);resetProposal();contractRows=[];$('contract').replaceChildren();real.clear();forecast.reset();
+ const old=subs;subs=[];for(const id of old)await request({forget:id}).catch(()=>{});if(!symbol)return;
+ api('/api/bot/watch',{method:'POST',body:JSON.stringify({symbol})}).catch(e=>show('predState','IA offline: '+e.message));
  const a=await request({contracts_for:symbol});if(g!==generation||rev!==symbolRevision)return;contractRows=a.contracts_for?.available||[];const types=[...new Set(contractRows.map(r=>r.contract_type).filter(Boolean))];options($('contract'),types,r=>r,r=>r);metadata();
- const h=await request({ticks_history:symbol,end:'latest',count:120,style:'ticks'}).catch(()=>null);if(g!==generation||rev!==symbolRevision)return;prices=(h?.history?.prices||[]).map(Number).filter(Number.isFinite);draw();
- const t=await request({ticks:symbol,subscribe:1});if(g!==generation||rev!==symbolRevision){if(g===generation&&t.subscription?.id)void request({forget:t.subscription.id}).catch(()=>{});return}tickSub=t.subscription?.id;
+ const h=await request({ticks_history:symbol,end:'latest',count:500,style:'ticks'}).catch(()=>null);if(g!==generation||rev!==symbolRevision)return;real.setTicks(h?.history?.times||[],h?.history?.prices||[]);
+ const c=await request({ticks_history:symbol,end:'latest',count:300,style:'candles',granularity:60,subscribe:1}).catch(()=>null);if(g!==generation||rev!==symbolRevision){if(c?.subscription?.id)void request({forget:c.subscription.id}).catch(()=>{});return}if(c){real.setCandles(c.candles||[]);if(c.subscription?.id)subs.push(c.subscription.id)}
+ const t=await request({ticks:symbol,subscribe:1});if(g!==generation||rev!==symbolRevision){if(t.subscription?.id)void request({forget:t.subscription.id}).catch(()=>{});return}if(t.subscription?.id)subs.push(t.subscription.id);
 }
 function metadata(){show('metadata',JSON.stringify(contractRows.filter(r=>r.contract_type===$('contract').value),null,2))}
-function draw(){const canvas=$('chart'),ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;ctx.clearRect(0,0,w,h);ctx.strokeStyle='#293649';for(let i=1;i<5;i++){ctx.beginPath();ctx.moveTo(0,i*h/5);ctx.lineTo(w,i*h/5);ctx.stroke()}if(prices.length<2)return;const min=Math.min(...prices),max=Math.max(...prices),range=max-min||1;ctx.beginPath();ctx.strokeStyle='#50e1ba';ctx.lineWidth=2;prices.forEach((p,i)=>{const x=i/(prices.length-1)*w,y=h-12-(p-min)/range*(h-24);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke();const mean=prices.slice(-20).reduce((a,b)=>a+b,0)/Math.min(20,prices.length),last=prices.at(-1);show('atlas','Preço: '+last+' | Média de até 20 ticks: '+mean.toFixed(6));show('orion','Amplitude observada: '+(max-min).toFixed(6)+' em '+prices.length+' ticks.');show('analysis','Último preço '+last+' · Média '+mean.toFixed(6))}
-function event(m){if(m.msg_type==='tick'&&m.tick?.symbol===$('symbol').value){const p=Number(m.tick.quote);if(Number.isFinite(p)){prices=[...prices.slice(-119),p];show('quote',String(p));show('marketTime',new Date(Number(m.tick.epoch)*1000).toLocaleTimeString());draw()}}if(m.msg_type==='balance'&&m.balance){currency=m.balance.currency||'';show('balance',String(m.balance.balance)+' '+currency)}}
-async function connect(){if(executing)throw Error('Aguarde a resposta da ordem');const g=++generation;client?.close();clearAccount();mode=$('mode').value;show('environment',mode.toUpperCase());document.body.dataset.mode=mode;show('status','Conectando');let url='wss://api.derivws.com/trading/v1/options/ws/public';
- if(mode!=='public'){const res=await fetch('/api/session/'+mode,{method:'POST',headers:{'X-Deriv-Office':'1'}});const data=await res.json();if(g!==generation)return;if(!res.ok){show('status','Offline');throw Error(data.detail||'Falha de autenticação')}url=data.url;account=data.account;maxOrder=data.max_order;show('account',account)}
- if(g!==generation)return;client=new Client(url,m=>{if(g===generation)event(m)},async online=>{if(g!==generation)return;ready=online;show('status',online?'Conectado':'Offline');show('nexus',online?'Sessão '+mode+' ativa.':'Conexão encerrada.');if(!online){resetProposal();ui();return}ui();try{if(mode!=='public'){await request({balance:1,subscribe:1});await portfolio()}await loadSymbols();show('notice','Sessão '+mode+' conectada.')}catch(e){err(e)}});
+function event(m){
+ if(m.msg_type==='tick'&&m.tick?.symbol===$('symbol').value){const p=Number(m.tick.quote);if(Number.isFinite(p)){real.tick(m.tick.epoch,p);show('quote',String(p));show('marketTime',new Date(Number(m.tick.epoch)*1000).toLocaleTimeString('pt-BR'))}}
+ if(m.msg_type==='ohlc'&&m.ohlc?.symbol===$('symbol').value)real.candle(m.ohlc);
+ if(m.msg_type==='balance'&&m.balance){currency=m.balance.currency||'';show('balance',String(m.balance.balance)+' '+currency)}
+}
+for(const b of document.querySelectorAll('.seg button'))b.onclick=()=>{for(const x of document.querySelectorAll('.seg button'))x.classList.toggle('on',x===b);real.view(b.dataset.view)};
+
+// ---------- previsão da IA (servidor) ----------
+async function pollPrediction(){
+ const symbol=$('symbol').value;
+ if(symbol){try{const s=await api('/api/predict?symbol='+encodeURIComponent(symbol));if(symbol===$('symbol').value)renderPrediction(s)}catch{show('predState','IA offline');show('signalInfo','Inicie o servidor local (iniciar.bat)')}}
+ setTimeout(pollPrediction,1000);
+}
+function renderPrediction(s){
+ if(!s.ready){show('predState',s.engine==='coletando'||s.engine==='conectando'?'Aquecendo…':'Motor: '+(s.engine||'parado'));show('signal','—');show('signalInfo','Coletando histórico');return}
+ forecast.update(s);
+ const up=s.p_up>=.5;
+ show('predState',(up?'▲ SOBE ':'▼ DESCE ')+pct(up?s.p_up:1-s.p_up)+' em '+s.horizon+' ticks');$('predState').dataset.dir=up?'up':'down';
+ show('signal',s.direction+' '+pct(up?s.p_up:1-s.p_up));$('signal').dataset.dir=up?'up':'down';
+ show('signalInfo','Próximos '+s.horizon+' ticks · confiança '+pct(s.confidence));
+ $('gaugeFill').style.width=(s.p_up*100).toFixed(1)+'%';$('gaugeFill').dataset.dir=up?'up':'down';show('gaugeText','Sobe '+pct(s.p_up));
+ show('ensembleAcc','Acerto do conjunto '+pct(s.ensemble.accuracy)+' em '+s.ensemble.total);
+ const box=$('methods');box.replaceChildren(...s.methods.map(m=>{const row=document.createElement('div');row.className='method';
+  const name=document.createElement('span');name.textContent=m.label;
+  const bar=document.createElement('div');bar.className='mbar';const fill=document.createElement('i');fill.style.width=((m.p_up??.5)*100)+'%';fill.dataset.dir=(m.p_up??.5)>=.5?'up':'down';bar.append(fill);
+  const info=document.createElement('small');info.textContent='sobe '+pct(m.p_up)+' · peso '+pct(m.weight)+' · acerto '+pct(m.accuracy);
+  row.append(name,bar,info);return row}));
+ const d=s.digits;if(d){const dg=$('digits');dg.replaceChildren(...d.freq.map((f,i)=>{const c=document.createElement('div');c.className='digit'+(i===d.last?' last':'');const b=document.createElement('i');b.style.height=Math.min(100,f*500)+'%';const l=document.createElement('span');l.textContent=i;const v=document.createElement('small');v.textContent=(f*100).toFixed(1)+'%';c.append(v,b,l);return c}))}
+}
+
+// ---------- conexão ----------
+async function connect(){if(executing)throw Error('Aguarde a resposta da ordem');const g=++generation;client?.close();clearAccount();mode=$('mode').value;show('environment',mode==='public'?'Público':mode==='demo'?'Demonstrativo':'REAL');document.body.dataset.mode=mode;show('status','Conectando');let url='wss://api.derivws.com/trading/v1/options/ws/public';
+ if(mode!=='public'){const data=await api('/api/session/'+mode,{method:'POST'}).catch(e=>{show('status','Offline');throw Error(e.message||'Falha de autenticação')});if(g!==generation)return;url=data.url;account=data.account;maxOrder=data.max_order;show('account',account)}
+ if(g!==generation)return;client=new Client(url,m=>{if(g===generation)event(m)},async online=>{if(g!==generation)return;ready=online;show('status',online?'Conectado':'Offline');if(!online){resetProposal();ui();return}ui();try{if(mode!=='public'){await request({balance:1,subscribe:1});await portfolio()}await loadSymbols();show('notice','Sessão '+(mode==='public'?'pública':mode)+' conectada.')}catch(e){err(e)}});
 }
 $('connect').onclick=run(connect);
 $('disconnect').onclick=()=>{if(executing)return;generation++;client?.close();clearAccount();show('status','Offline')};
 $('mode').onchange=()=>{if(executing){$('mode').value=mode;return}$('disconnect').click();show('environment','Desconectado');document.body.dataset.mode='public'};
 $('symbol').onchange=run(loadSymbol);$('contract').onchange=()=>{metadata();resetProposal()};
 for(const id of ['amount','basis','duration','unit','extra'])$(id).oninput=resetProposal;
+
+// ---------- negociação manual ----------
+const fingerprint=()=>JSON.stringify(['amount','basis','contract','duration','unit','extra'].map(id=>$(id).value));
 $('propose').onclick=run(async()=>{resetProposal();const g=generation;const revision=symbolRevision;const amount=Number($('amount').value);if(!Number.isFinite(amount)||amount<=0)throw Error('Valor inválido');const extras=JSON.parse($('extra').value);const allowed=['barrier','barrier2','multiplier','growth_rate','limit_order','cancellation','date_expiry'];if(!extras||Array.isArray(extras)||typeof extras!=='object'||Object.keys(extras).some(k=>!allowed.includes(k)))throw Error('Parâmetro avançado não permitido');
  if(mode!=='public'&&!currency)throw Error('Moeda da conta indisponível');const payload={proposal:1,amount,basis:$('basis').value,contract_type:$('contract').value,currency:currency||'USD',underlying_symbol:$('symbol').value,...extras};if($('duration').value){payload.duration=Number($('duration').value);payload.duration_unit=$('unit').value}
- const fingerprint=JSON.stringify([$ ('amount').value,$('basis').value,$('contract').value,$('duration').value,$('unit').value,$('extra').value]);const r=await request(payload);if(g!==generation||revision!==symbolRevision||fingerprint!==JSON.stringify([$ ('amount').value,$('basis').value,$('contract').value,$('duration').value,$('unit').value,$('extra').value]))return;
+ const fp=fingerprint();const r=await request(payload);if(g!==generation||revision!==symbolRevision||fp!==fingerprint())return;
  proposal={...r.proposal,at:Date.now(),g,description:r.proposal?.longcode||payload.contract_type};show('proposal',proposal.description+' | Custo: '+proposal.ask_price+' | Payout: '+proposal.payout+' '+payload.currency);ui();
 });
 $('buy').onclick=run(async()=>{if(!proposal||mode==='public'||executing||uncertain||proposal.g!==generation||Date.now()-proposal.at>15000){resetProposal();throw Error('Solicite nova cotação')}const p=proposal,price=Number(p.ask_price);if(!p.id||!Number.isFinite(price)||price<=0)throw Error('Cotação inválida');if(mode==='real'&&price>maxOrder)throw Error('Compra excede teto configurado');if(!confirm('Conta '+mode.toUpperCase()+' '+account+'\n'+p.description+'\nCusto máximo: '+price+' '+currency+'\nConfirmar compra?'))return;resetProposal();await execute({buy:p.id,price})});
 async function execute(payload){if(executing||uncertain||mode==='public')throw Error('Execução bloqueada');executing=true;ui();try{const r=await request(payload);show('notice','Resposta Deriv: '+JSON.stringify(r[r.msg_type]||r));await portfolio()}catch(e){uncertain=true;throw Error(e.message+' | Execução bloqueada até verificar a carteira e reconectar.')}finally{executing=false;ui()}}
-async function portfolio(){const r=await request({portfolio:1});const rows=r.portfolio?.contracts||[];const target=$('positionsList');target.replaceChildren();if(!rows.length)target.textContent='Nenhuma posição aberta.';for(const c of rows){const row=document.createElement('div');row.className='position';const info=document.createElement('span');info.textContent=(c.underlying_symbol||'Contrato')+' #'+c.contract_id+' · '+(c.contract_type||'')+' · '+(c.buy_price??'');row.append(info);for(const [name,action] of [['Detalhes','details'],['Vender','sell'],['Cancelar','cancel'],['Atualizar limites','update']]){const b=document.createElement('button');b.textContent=name;b.onclick=run(async()=>{if(action==='details'){const m=await request({proposal_open_contract:1,contract_id:c.contract_id});show('history',JSON.stringify(m.proposal_open_contract,null,2));return}let payload;if(action==='sell')payload={sell:c.contract_id,price:0};if(action==='cancel')payload={cancel:c.contract_id};if(action==='update'){const text=prompt('JSON de limit_order (stop_loss, take_profit)');if(text===null)return;const limits=JSON.parse(text);if(!limits||typeof limits!=='object'||Object.keys(limits).some(k=>!['stop_loss','take_profit'].includes(k)))throw Error('Limites inválidos');payload={contract_update:1,contract_id:c.contract_id,limit_order:limits}}if(confirm(mode.toUpperCase()+' '+account+' — '+name+' contrato #'+c.contract_id+'?'))await execute(payload)});row.append(b)}target.append(row)}}
+async function portfolio(){const r=await request({portfolio:1});const rows=r.portfolio?.contracts||[];const target=$('positionsList');target.replaceChildren();if(!rows.length)target.textContent='Nenhuma posição aberta.';for(const c of rows){const row=document.createElement('div');row.className='position';const info=document.createElement('span');info.textContent=(c.underlying_symbol||'Contrato')+' #'+c.contract_id+' · '+(c.contract_type||'')+' · '+(c.buy_price??'');row.append(info);for(const [name,action] of [['Detalhes','details'],['Vender','sell'],['Cancelar','cancel'],['Atualizar limites','update']]){const b=document.createElement('button');b.className='secondary';b.textContent=name;b.onclick=run(async()=>{if(action==='details'){const m=await request({proposal_open_contract:1,contract_id:c.contract_id});show('history',JSON.stringify(m.proposal_open_contract,null,2));return}let payload;if(action==='sell')payload={sell:c.contract_id,price:0};if(action==='cancel')payload={cancel:c.contract_id};if(action==='update'){const text=prompt('JSON de limit_order (stop_loss, take_profit)');if(text===null)return;const limits=JSON.parse(text);if(!limits||typeof limits!=='object'||Object.keys(limits).some(k=>!['stop_loss','take_profit'].includes(k)))throw Error('Limites inválidos');payload={contract_update:1,contract_id:c.contract_id,limit_order:limits}}if(confirm(mode.toUpperCase()+' '+account+' — '+name+' contrato #'+c.contract_id+'?'))await execute(payload)});row.append(b)}target.append(row)}}
 $('portfolio').onclick=run(portfolio);$('profit').onclick=run(async()=>show('history',JSON.stringify((await request({profit_table:1,limit:50})).profit_table,null,2)));$('statement').onclick=run(async()=>show('history',JSON.stringify((await request({statement:1,limit:50})).statement,null,2)));
-async function api(path,options={}){const res=await fetch(path,{...options,headers:{'X-Deriv-Office':'1','Content-Type':'application/json',...(options.headers||{})}});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.detail?.[0]?.msg||data.detail||'Falha no servidor local');return data}
+
+// ---------- configurações ----------
 let cfgLoaded=false;
 function accountOptions(el,accounts,type,current){const rows=accounts.filter(a=>a.account_type===type);if(current&&!rows.some(a=>a.account_id===current))rows.unshift({account_id:current,currency:'',balance:null,status:''});el.replaceChildren(...(rows.length?rows:[{account_id:'',none:true}]).map(a=>{const o=document.createElement('option');o.value=a.account_id;o.textContent=a.none?'Nenhuma encontrada':a.account_id+(a.currency?' · '+a.currency:'')+(a.balance!=null?' · saldo '+a.balance:'')+(a.status&&a.status!=='active'?' · inativa':'');return o}));el.value=current||(rows[0]?.account_id??'')}
 function fillConfig(c){$('cfgApp').value=c.app_id||'';$('cfgToken').value='';$('cfgToken').placeholder=c.token?'Salvo ('+c.token+')':'Não configurado';$('cfgMax').value=c.real_max_order||0;$('cfgEnableReal').checked=!!c.enable_real;accountOptions($('cfgDemo'),c.accounts||[],'demo',c.demo_account);accountOptions($('cfgReal'),c.accounts||[],'real',c.real_account);cfgLoaded=true;show('cfgStatus',c.detect_error||(c.accounts?.length?'Contas detectadas: '+c.accounts.length+'.':''))}
@@ -57,6 +95,9 @@ async function saveConfig(extra={}){$('cfgSave').disabled=true;show('cfgStatus',
 $('configForm').onsubmit=ev=>{ev.preventDefault();if($('cfgEnableReal').checked&&!confirm('Habilitar o modo REAL? Ordens reais podem gerar perdas.'))return;saveConfig()};
 $('cfgDemo').onchange=()=>cfgLoaded&&saveConfig({demo_account:$('cfgDemo').value});
 $('cfgReal').onchange=()=>cfgLoaded&&saveConfig({real_account:$('cfgReal').value});
-loadConfig();
-try{office($('scene'))}catch{show('scene','WebGL indisponível neste dispositivo.')}
-ui();
+
+// ---------- navegação ----------
+for(const a of document.querySelectorAll('nav a'))a.onclick=()=>{for(const x of document.querySelectorAll('nav a'))x.classList.toggle('active',x===a)};
+
+loadConfig();ui();pollPrediction();
+connect().catch(err); // abre já no mercado público

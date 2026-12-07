@@ -1,1 +1,1 @@
-{"name":"deriv-ia","private":true,"version":"0.1.0","type":"module","scripts":{"dev":"vite --host 127.0.0.1 --strictPort","build":"vite build"},"dependencies":{"three":"^0.175.0"},"devDependencies":{"vite":"^6.1.0"}}
+{"name":"deriv-ia","private":true,"version":"0.2.0","type":"module","scripts":{"dev":"vite --host 127.0.0.1 --strictPort","build":"vite build"},"dependencies":{"lightweight-charts":"^5.0.0"},"devDependencies":{"vite":"^6.1.0"}}

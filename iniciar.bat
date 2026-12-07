@@ -33,10 +33,8 @@ echo       Para usar a conta DEMO, preencha DERIV_APP_ID, DERIV_DEMO_ACCOUNT_ID 
 :env_ok
 
 echo [3/4] Instalando dependencias da interface...
-if exist "node_modules\vite" goto node_ok
-call npm install
+call npm install --no-audit --no-fund
 if errorlevel 1 goto erro
-:node_ok
 
 echo [4/4] Iniciando servidor, robo e interface...
 start "DERIV IA - servidor e robo" cmd /k ".venv\Scripts\python.exe -m uvicorn server:app --host 127.0.0.1 --port 8000"

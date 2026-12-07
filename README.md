@@ -17,9 +17,21 @@ Depois de abrir, vá em **Configurações** (menu lateral) e preencha só o App 
 
 Public market data works without credentials. Create an application and personal access token (PAT) with the necessary scopes at the official Deriv developer portal. Configure the account ID and token independently per demo and real mode. Start with demo. Real mode is off by default; no automatic order submission is implemented. Do not commit credentials.
 
+## Previsão da IA em tempo real
+
+O painel mostra lado a lado o **gráfico real** (ticks ou velas de 1 min, direto da Deriv) e a **previsão da IA** (preço real recente, caminho previsto para os próximos `BOT_HORIZON` ticks, faixa de 95% e setas de acerto/erro das previsões já conferidas). Gráficos feitos com TradingView Lightweight Charts.
+
+Métodos que votam (em `bot/predict/`):
+- **Busca de padrões**: procura no histórico os trechos mais parecidos com o momento atual (vizinhos mais próximos sobre retornos normalizados) e olha o que veio depois deles.
+- **Indicadores clássicos**: tendência por médias EMA 9/21, MACD, RSI, Bandas de Bollinger e Estocástico.
+- **Aprendizado online**: regressão logística treinada a cada resultado conferido.
+- **Conjunto**: os pesos de cada método são ajustados pelo histórico de acerto (método Hedge). Volatilidade EWMA define a faixa prevista.
+
+Cada previsão é conferida depois do prazo e gravada na tabela `predictions`; os pesos e o modelo ficam em `model_state` e continuam de onde pararam ao reiniciar. Também mostra a frequência dos dígitos (para contratos de dígitos). Em índices sintéticos, acerto perto de 50% é o esperado: a previsão é informativa, não garantia.
+
 ## Motor do robô (etapa 1)
 
-O motor roda no servidor Python, não no navegador. Nesta etapa ele **só observa e registra**: não envia nenhuma ordem.
+O motor roda no servidor Python, não no navegador. Ele **só observa, prevê e registra**: não envia nenhuma ordem.
 
 - Coleta histórico e ticks ao vivo dos ativos em `BOT_SYMBOLS` e monta velas de 1 e 5 minutos.
 - Em modo demo (ou real, se habilitado), sincroniza as operações fechadas da conta (profit table), inclusive as feitas à mão na interface.
@@ -35,7 +47,6 @@ Testes: `pip install -r requirements-dev.txt` e `python -m pytest tests`.
 - Active market discovery, contract types returned by contracts_for, tick history and live updates.
 - Manual proposal, purchase, portfolio, balance, profit table, statement and position management (sell/cancel/update when supported). No automatic retry of execution.
 - Proposal parameter editor: amount, basis, duration, expiry, barriers, multiplier, growth rate, cancellation and limit orders. API validates availability and parameters.
-- Original Three.js office with NEXUS, ATLAS, ORION and FORGE; deterministic analytics, not an LLM or validated prediction engine.
 - Real mode requires opt-in configuration, explicit order confirmation and a configured per-order purchase ceiling.
 
 ## Not implemented / validation needed

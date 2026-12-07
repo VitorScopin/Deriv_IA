@@ -37,6 +37,7 @@ class Settings:
     symbols: list[str] = field(default_factory=lambda: _list("BOT_SYMBOLS", "R_100,R_50,1HZ100V"))
     history_count: int = field(default_factory=lambda: int(_float("BOT_HISTORY_COUNT", 1000)))
     sync_interval: float = field(default_factory=lambda: _float("BOT_SYNC_INTERVAL", 60.0))
+    horizon: int = field(default_factory=lambda: max(1, int(_float("BOT_HORIZON", 5))))
     autostart: bool = field(default_factory=lambda: os.getenv("BOT_AUTOSTART", "false").lower() == "true")
 
     def credentials(self, mode: str) -> tuple[str, str]:
