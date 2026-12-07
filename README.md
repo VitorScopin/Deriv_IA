@@ -2,6 +2,10 @@
 
 Independent implementation of an OFFICE_AI-inspired workspace for the official Deriv Options API. Local development only; never expose the credential service to the internet.
 
+## Jeito rápido
+
+Windows: dê dois cliques em `iniciar.bat`. Linux/macOS: `./iniciar.sh`. Ele confere Python e Node.js, instala as dependências na primeira vez, cria o `.env`, liga o servidor com o robô coletando dados (modo público) e abre a interface no navegador.
+
 ## Start (Windows / PowerShell)
 
 1. Install Node.js 22+ and Python 3.11+.
