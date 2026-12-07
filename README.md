@@ -6,6 +6,8 @@ Independent implementation of an OFFICE_AI-inspired workspace for the official D
 
 Windows: dê dois cliques em `iniciar.bat`. Linux/macOS: `./iniciar.sh`. Ele confere Python e Node.js, instala as dependências na primeira vez, cria o `.env`, liga o servidor com o robô coletando dados (modo público) e abre a interface no navegador.
 
+Depois de abrir, vá em **Configurações** (menu lateral) e preencha App ID, conta demo e token. Eles são gravados só no `.env` local.
+
 ## Start (Windows / PowerShell)
 
 1. Install Node.js 22+ and Python 3.11+.
