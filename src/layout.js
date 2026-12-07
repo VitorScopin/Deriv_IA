@@ -1,7 +1,7 @@
 export const layout=`
 <aside>
  <div class="brand"><span class="logo">◆</span> DERIV<b>IA</b><small>Robô com previsão em tempo real</small></div>
- <nav><a href="#painel" class="active">Painel</a><a href="#ia">Métodos da IA</a><a href="#negociar">Negociar</a><a href="#carteira">Carteira</a><a href="#settings">Configurações</a></nav>
+ <nav><a href="#painel" class="active">Painel</a><a href="#robo">Robô</a><a href="#ia">Métodos da IA</a><a href="#negociar">Negociar</a><a href="#carteira">Carteira</a><a href="#settings">Configurações</a></nav>
  <div class="aside-foot"><a href="https://app.deriv.com/" target="_blank" rel="noopener noreferrer">Deriv Trader ↗</a><small>Ferramenta independente, sem vínculo oficial. Perdas são possíveis; nenhum retorno é garantido. Use a conta demo.</small></div>
 </aside>
 <main>
@@ -28,6 +28,20 @@ export const layout=`
    <article class="chart-card"><div class="card-head"><h2>Previsão da IA</h2><span id="predState" class="pill small">Aguardando</span></div><div id="predChart" class="chart"></div><p class="muted"><i class="key k-real"></i>preço real <i class="key k-pred"></i>caminho previsto (verde sobe, vermelho desce) <i class="key k-band"></i>faixa de 95% <span class="ok">▲▼</span> acerto <span class="bad">▲▼</span> erro</p></article>
   </div>
  </section>
+
+ <section id="robo"><article class="robot"><div class="card-head"><h2>Robô automático</h2><span id="botState" class="pill small">Parado</span></div>
+  <div class="robot-grid">
+   <form id="botForm" autocomplete="off">
+    <label>Perfil<select id="botProfile"><option value="conservador">Conservador</option><option value="moderado" selected>Moderado</option><option value="agressivo">Agressivo</option></select></label>
+    <small id="botProfileInfo"></small>
+    <div class="inline"><label>Valor base<input id="botStake" type="number" min="0.35" step="0.01" value="1"></label><label>Meta de lucro<input id="botTarget" type="number" min="0.01" step="0.01" value="10"></label></div>
+    <div class="inline"><label>Stop de perda<input id="botStop" type="number" min="0" step="0.01" placeholder="automático"></label><label>Conta<select id="botMode"><option value="demo">Demo</option><option value="real">REAL</option></select></label></div>
+    <button id="botStart" type="submit" class="big">▶ Iniciar robô</button><button id="botStopBtn" type="button" class="big danger" hidden>■ Parar robô</button>
+    <small>Opera Sobe/Desce no ativo selecionado, uma operação por vez, com valor fixo (sem martingale). Para sozinho na meta, no stop ou após perdas seguidas.</small>
+   </form>
+   <div class="robot-stats"><div><span>RESULTADO</span><strong id="botProfit">0,00</strong></div><div><span>OPERAÇÕES</span><strong id="botTrades">0</strong></div><div><span>ACERTOS</span><strong id="botWins">—</strong></div><div><span>META</span><strong id="botProgress">—</strong></div><div class="progress"><i id="botBar"></i></div><small id="botOpen"></small></div>
+   <div class="robot-log"><span>REGISTRO</span><ol id="botLog"></ol></div>
+  </div></article></section>
 
  <section id="ia" class="grid-2">
   <article><div class="card-head"><h2>Como a IA está votando</h2><span id="ensembleAcc" class="pill small">—</span></div>

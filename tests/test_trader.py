@@ -1,0 +1,111 @@
+import asyncio
+
+import pytest
+
+from bot.config import Settings
+from bot.predict.predictor import Score
+from bot.storage import Storage
+from bot.trader import Trader, TraderConfig
+
+
+class FakePredictor:
+    horizon = 5
+
+    def __init__(self, total=1000, hits=600):
+        self.scores = {"conjunto": Score(total, hits, 0.0)}
+
+
+class FakeEngine:
+    def __init__(self, outcomes):
+        self.settings = Settings(enable_real=False)
+        self.storage = Storage(":memory:")
+        self.account = "DOT1"
+        self.mode = "demo"
+        self.state = "coletando"
+        self.running = True
+        self.symbols = ["R_100"]
+        self.outcomes = list(outcomes)
+        self.sent = []
+        self.pred = FakePredictor()
+        self.n = 0
+
+    def predictor(self, symbol):
+        return self.pred
+
+    async def watch(self, symbol):
+        pass
+
+    async def request(self, p):
+        self.sent.append(p)
+        if "balance" in p:
+            return {"balance": {"currency": "USD", "balance": 10000}}
+        if "proposal" in p and "contract_id" not in p:
+            return {"proposal": {"id": "pid", "ask_price": p["amount"], "payout": round(p["amount"] * 1.95, 2)}}
+        if "buy" in p:
+            self.n += 1
+            return {"buy": {"contract_id": self.n, "buy_price": p["price"]}}
+        if "proposal_open_contract" in p:
+            win = self.outcomes.pop(0)
+            stake = 1.0
+            return {"proposal_open_contract": {"is_sold": 1, "status": "won" if win else "lost",
+                                               "profit": 0.95 if win else -stake, "buy_price": stake}}
+        return {}
+
+
+def run_trader(outcomes, cfg, p_up=0.8, rounds=20):
+    async def scenario():
+        eng = FakeEngine(outcomes)
+        t = Trader(eng)
+        await t.start(cfg)
+        await asyncio.sleep(0.6)  # _wait_ready
+        for _ in range(rounds):
+            if t.session.state != "operando":
+                break
+            t._last_trade = 0
+            t.on_prediction("R_100", {"p_up": p_up})
+            for _ in range(40):
+                await asyncio.sleep(0.05)
+                if not t._busy:
+                    break
+        return t, eng
+
+    import bot.trader as mod
+    orig = asyncio.sleep
+
+    async def fast_sleep(s):  # o robô espera 1 s entre consultas; aqui acelera
+        await orig(min(s, 0.01) if s >= 1 else s)
+
+    mod.asyncio.sleep = fast_sleep
+    try:
+        return asyncio.run(scenario())
+    finally:
+        mod.asyncio.sleep = orig
+
+
+def test_stops_at_target():
+    t, eng = run_trader([True] * 20, TraderConfig(profile="moderado", stake=1, target=2.5, stop_loss=10))
+    assert t.session.state == "meta" and t.session.wins == 3 and t.session.profit >= 2.5
+    assert len(eng.storage.recent_trades()) == 3
+
+
+def test_stops_on_loss_streak_and_never_martingale():
+    t, eng = run_trader([False] * 20, TraderConfig(profile="moderado", stake=1, target=50, stop_loss=100))
+    assert t.session.state == "stop" and t.session.losses == 5
+    stakes = [p["amount"] for p in eng.sent if "proposal" in p and "amount" in p]
+    assert set(stakes) == {1}
+
+
+def test_stop_loss():
+    t, _ = run_trader([False] * 20, TraderConfig(profile="agressivo", stake=1, target=50, stop_loss=3), p_up=0.54)
+    assert t.session.state == "stop" and t.session.profit <= -3
+
+
+def test_weak_signal_does_not_trade():
+    t, eng = run_trader([True] * 5, TraderConfig(profile="conservador", stake=1, target=5), p_up=0.55, rounds=3)
+    assert t.session.trades == 0 and not any("buy" in p for p in eng.sent)
+
+
+def test_real_mode_blocked_by_default():
+    t = Trader(FakeEngine([]))
+    with pytest.raises(ValueError):
+        t.validate(TraderConfig(mode="real", stake=1, target=5))

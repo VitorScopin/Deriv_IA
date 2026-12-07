@@ -46,5 +46,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;c
 #proposal{padding:12px;background:#0a121e;border-radius:9px;margin:10px 0;line-height:1.6;border:1px solid var(--line)}
 .position{display:flex;gap:5px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);padding:10px 0}.position span{flex:1;min-width:150px}
 label.check{display:flex;gap:8px;align-items:center}label.check input{width:auto;margin:0}#cfgStatus{margin-left:8px}
-@media(max-width:1200px){.charts,.grid-2{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.robot-grid{display:grid;grid-template-columns:minmax(280px,1.1fr) 1fr 1.2fr;gap:18px;margin-top:8px}
+.robot-stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-content:start;margin-top:10px}.robot-stats>div:not(.progress){background:#0a121e;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.robot-stats span,.robot-log span{font-size:11px;letter-spacing:1.4px;color:var(--muted);font-weight:600}.robot-stats strong{display:block;font-size:20px;margin-top:4px;font-variant-numeric:tabular-nums}
+.progress{grid-column:1/-1;height:8px;background:#0a121e;border-radius:999px;overflow:hidden}.progress i{display:block;height:100%;width:0;background:var(--up);transition:width .4s}.robot-stats small{grid-column:1/-1}
+.robot-log{margin-top:10px;min-width:0}.robot-log ol{list-style:none;margin:8px 0 0;padding:0;max-height:250px;overflow:auto;font-size:12.5px;display:flex;flex-direction:column-reverse}.robot-log li{padding:6px 0;border-bottom:1px solid var(--line);color:#c4d0de}.robot-log li time{color:var(--muted);margin-right:8px;font-variant-numeric:tabular-nums}
+button.big{width:100%;padding:12px;font-size:15px;margin:10px 0 6px}button.danger{background:var(--down);color:#2a0d0b}
+#botState[data-s=operando],#botState[data-s=aguardando]{color:var(--up);border-color:#1f4d3f}#botState[data-s=meta]{color:var(--gold)}#botState[data-s=stop],#botState[data-s=erro]{color:var(--down)}
+@media(max-width:1200px){.robot-grid{grid-template-columns:1fr}.charts,.grid-2{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:820px){#app{grid-template-columns:1fr}aside{position:static;height:auto}nav{flex-direction:row;flex-wrap:wrap}.aside-foot{display:none}main{padding:14px}.chart{height:320px}.method{grid-template-columns:1fr}.method small{grid-column:1}}

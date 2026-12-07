@@ -15,6 +15,7 @@ from bot.auth import AuthError, get_ws_url, list_accounts, pick_account
 from bot.envfile import update_env_file
 from bot.config import Settings
 from bot.engine import Engine
+from bot.trader import TraderConfig
 from bot.storage import Storage
 
 ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173"}
@@ -82,6 +83,7 @@ async def bot_start(body: StartBody, request: Request):
 @app.post("/api/bot/stop")
 async def bot_stop(request: Request):
     local_only(request)
+    await engine.trader.stop("Motor desligado")
     await engine.stop()
     return engine.status()
 
@@ -106,10 +108,44 @@ async def predict(symbol: str, request: Request, recent: int = 300):
     local_only(request)
     pred = engine.predictor(symbol)
     if pred is None:
-        return {"symbol": symbol, "ready": False, "engine": engine.status()["state"]}
+        return {"symbol": symbol, "ready": False, "engine": engine.status()["state"], "trader": engine.trader.status()}
     data = pred.snapshot(max(10, min(recent, 2000)))
     data["engine"] = engine.status()["state"]
+    data["trader"] = engine.trader.status()
     return data
+
+
+class TraderBody(BaseModel):
+    mode: Literal["demo", "real"] = "demo"
+    symbol: str = Field(min_length=2, max_length=30, pattern=r"^\w+$")
+    profile: Literal["conservador", "moderado", "agressivo"] = "moderado"
+    stake: float = Field(gt=0)
+    target: float = Field(gt=0)
+    stop_loss: float = Field(default=0, ge=0)
+
+
+@app.get("/api/trader/status")
+async def trader_status(request: Request):
+    local_only(request)
+    return engine.trader.status()
+
+
+@app.post("/api/trader/start")
+async def trader_start(body: TraderBody, request: Request):
+    """Liga o robô: ele opera sozinho até a meta, o stop de perda ou você parar."""
+    local_only(request)
+    try:
+        await engine.trader.start(TraderConfig(**body.model_dump()))
+    except (ValueError, RuntimeError, AuthError) as e:
+        raise HTTPException(400, str(e)) from None
+    return engine.trader.status()
+
+
+@app.post("/api/trader/stop")
+async def trader_stop(request: Request):
+    local_only(request)
+    await engine.trader.stop()
+    return engine.trader.status()
 
 
 @app.get("/api/data/candles")

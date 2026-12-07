@@ -7,7 +7,7 @@ document.querySelector('#app').innerHTML=layout;
 const $=id=>document.getElementById(id);
 const show=(id,text)=>{$(id).textContent=text};
 const err=e=>show('notice',e.message||String(e));
-const run=fn=>async()=>{try{await fn()}catch(e){err(e)}};
+const run=fn=>async(...a)=>{try{await fn(...a)}catch(e){err(e)}};
 const pct=v=>v==null?'—':(v*100).toFixed(1)+'%';
 const real=realChart($('realChart')),forecast=predictionChart($('predChart'));
 let client,generation=0,mode='public',ready=false,currency='',account='',maxOrder=0,proposal=null,subs=[],symbolRevision=0,executing=false,uncertain=false,contractRows=[];
@@ -43,7 +43,7 @@ for(const b of document.querySelectorAll('.seg button'))b.onclick=()=>{for(const
 // ---------- previsão da IA (servidor) ----------
 async function pollPrediction(){
  const symbol=$('symbol').value;
- if(symbol){try{const s=await api('/api/predict?symbol='+encodeURIComponent(symbol));if(symbol===$('symbol').value)renderPrediction(s)}catch{show('predState','IA offline');show('signalInfo','Inicie o servidor local (iniciar.bat)')}}
+ if(symbol){try{const s=await api('/api/predict?symbol='+encodeURIComponent(symbol));renderTrader(s.trader);if(symbol===$('symbol').value)renderPrediction(s)}catch{show('predState','IA offline');show('signalInfo','Inicie o servidor local (iniciar.bat)')}}
  setTimeout(pollPrediction,1000);
 }
 function renderPrediction(s){
@@ -62,6 +62,32 @@ function renderPrediction(s){
   row.append(name,bar,info);return row}));
  const d=s.digits;if(d){const dg=$('digits');dg.replaceChildren(...d.freq.map((f,i)=>{const c=document.createElement('div');c.className='digit'+(i===d.last?' last':'');const b=document.createElement('i');b.style.height=Math.min(100,f*500)+'%';const l=document.createElement('span');l.textContent=i;const v=document.createElement('small');v.textContent=(f*100).toFixed(1)+'%';c.append(v,b,l);return c}))}
 }
+
+// ---------- robô automático ----------
+const money=v=>(v>=0?'+':'')+Number(v||0).toFixed(2);
+const STATES={parado:'Parado',preparando:'Preparando…',operando:'Operando',aguardando:'Em operação',meta:'Meta atingida',stop:'Parado pelo stop',erro:'Erro'};
+let profiles=[],botFormTouched=false;
+function profileInfo(){const p=profiles.find(x=>x.id===$('botProfile').value);if(!p)return;show('botProfileInfo',p.description+' Sinal mínimo '+Math.round(p.threshold*100)+'%, para após '+p.max_losses+' perdas seguidas.');$('botStop').placeholder='automático: '+(Number($('botStake').value||0)*p.stop_mult).toFixed(2)}
+function renderTrader(tr){
+ if(!tr)return;if(!profiles.length&&tr.profiles){profiles=tr.profiles;profileInfo()}
+ const s=tr.state;show('botState',STATES[s]||s);$('botState').dataset.s=s;
+ $('botStart').hidden=tr.active;$('botStopBtn').hidden=!tr.active;for(const id of ['botProfile','botStake','botTarget','botStop','botMode'])$(id).disabled=tr.active;
+ if(tr.active&&!botFormTouched){const c=tr.config;$('botProfile').value=c.profile;$('botStake').value=c.stake;$('botTarget').value=c.target;$('botStop').value=c.stop_loss;$('botMode').value=c.mode}
+ show('botProfit',money(tr.profit)+' '+(tr.currency||''));$('botProfit').dataset.dir=tr.profit>0?'up':tr.profit<0?'down':'';
+ show('botTrades',String(tr.trades));show('botWins',tr.trades?tr.wins+' ('+Math.round(tr.wins/tr.trades*100)+'%)':'—');
+ const goal=tr.config?.target||0;show('botProgress',goal?Math.max(0,Math.round(tr.profit/goal*100))+'%':'—');$('botBar').style.width=Math.max(0,Math.min(100,goal?tr.profit/goal*100:0))+'%';
+ const oc=tr.open_contract;show('botOpen',oc?'Em aberto: '+(oc.type==='CALL'?'SOBE':'DESCE')+' '+oc.stake+' (IA '+Math.round(oc.p*100)+'%)':(tr.reason||''));
+ const ol=$('botLog');ol.replaceChildren(...[...(tr.log||[])].map(e=>{const li=document.createElement('li');const tm=document.createElement('time');tm.textContent=new Date(e.t*1000).toLocaleTimeString('pt-BR');li.append(tm,document.createTextNode(e.msg));return li}));
+}
+$('botProfile').onchange=()=>{botFormTouched=true;profileInfo()};$('botStake').oninput=()=>{botFormTouched=true;profileInfo()};
+$('botForm').onsubmit=run(async ev=>{ev?.preventDefault?.();const body={mode:$('botMode').value,symbol:$('symbol').value,profile:$('botProfile').value,stake:Number($('botStake').value),target:Number($('botTarget').value),stop_loss:Number($('botStop').value)||0};
+ if(!body.symbol)throw Error('Conecte e escolha um ativo antes de iniciar o robô');
+ const msg='Iniciar o robô na conta '+(body.mode==='real'?'REAL (dinheiro de verdade)':'DEMO')+'?\nAtivo: '+body.symbol+'\nPerfil: '+body.profile+'\nValor base: '+body.stake+'\nMeta: +'+body.target+'\nStop: '+(body.stop_loss||'automático')+'\n\nO robô compra sozinho até a meta ou o stop.';
+ if(!confirm(msg))return;
+ if(body.mode==='real'&&prompt('Para confirmar o modo REAL, digite REAL')!=='REAL')return;
+ botFormTouched=false;renderTrader(await api('/api/trader/start',{method:'POST',body:JSON.stringify(body)}));show('notice','Robô iniciado. Acompanhe o registro no painel.')});
+$('botStopBtn').onclick=run(async()=>{renderTrader(await api('/api/trader/stop',{method:'POST'}))});
+api('/api/trader/status').then(renderTrader).catch(()=>{});
 
 // ---------- conexão ----------
 async function connect(){if(executing)throw Error('Aguarde a resposta da ordem');const g=++generation;client?.close();clearAccount();mode=$('mode').value;show('environment',mode==='public'?'Público':mode==='demo'?'Demonstrativo':'REAL');document.body.dataset.mode=mode;show('status','Conectando');let url='wss://api.derivws.com/trading/v1/options/ws/public';

@@ -14,6 +14,7 @@ from .candles import CandleBuilder
 from .config import CANDLE_GRANULARITIES, Settings
 from .deriv_ws import DerivWS
 from .predict import Predictor
+from .trader import Trader
 from .storage import Storage
 
 log = logging.getLogger("deriv_ia.engine")
@@ -38,6 +39,7 @@ class Engine:
         self.trades_synced = 0
         self.started_at: float | None = None
         self.predictors: dict[str, Predictor] = {}
+        self.trader = Trader(self)
 
     # ---- controle ----
     @property
@@ -91,6 +93,12 @@ class Engine:
         if ws and self.state == "coletando" and not ws.closed.is_set():
             await self._backfill(ws, symbol)
             await ws.request({"ticks": symbol, "subscribe": 1})
+
+    async def request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        ws = self._ws
+        if ws is None or ws.closed.is_set() or self.state != "coletando":
+            raise ConnectionError("Motor sem conexão com a Deriv")
+        return await ws.request(payload)
 
     def predictor(self, symbol: str) -> Predictor | None:
         return self.predictors.get(symbol)
@@ -193,7 +201,9 @@ class Engine:
         self.last_tick[symbol] = {"epoch": epoch, "quote": quote}
         pred = self.predictors.get(symbol)
         if pred is not None and (not pred.epochs or epoch > pred.epochs[-1]):
-            pred.on_tick(epoch, quote)
+            p = pred.on_tick(epoch, quote)
+            if p is not None:
+                self.trader.on_prediction(symbol, p)
             if len(pred.resolved_log) >= 25:
                 rows, pred.resolved_log = pred.resolved_log, []
                 self.storage.add_predictions(symbol, pred.horizon, rows)

@@ -17,6 +17,21 @@ Depois de abrir, vá em **Configurações** (menu lateral) e preencha só o App 
 
 Public market data works without credentials. Create an application and personal access token (PAT) with the necessary scopes at the official Deriv developer portal. Configure the account ID and token independently per demo and real mode. Start with demo. Real mode is off by default; no automatic order submission is implemented. Do not commit credentials.
 
+## Robô automático
+
+No card **Robô automático** você escolhe o perfil, o valor base, a meta de lucro, o stop de perda (opcional; se vazio usa o do perfil) e a conta (demo ou real) e clica em **Iniciar robô**. Ele opera Sobe/Desce (CALL/PUT) no ativo selecionado, com duração igual ao horizonte da previsão, uma operação por vez e valor fixo (sem martingale), até:
+- atingir a meta de lucro da sessão;
+- atingir o stop de perda;
+- ou somar perdas seguidas demais para o perfil.
+
+| Perfil | Sinal mínimo | Histórico exigido | Stop sugerido | Perdas seguidas | Valor |
+|---|---|---|---|---|---|
+| Conservador | 60% e acerto real acima do empate do payout | 300 previsões | 5x base | 3 | fixo |
+| Moderado | 56% | 150 previsões | 10x base | 5 | fixo |
+| Agressivo | 53% | 50 previsões | 20x base | 8 | até 2x base com mais confiança |
+
+Em todos, só compra se a probabilidade da IA for maior que o ponto de empate do payout oferecido. Modo real exige a trava liberada em Configurações, valor dentro do teto por ordem e confirmação digitando REAL. Cada operação do robô fica na tabela `trades` com `source='robo'`.
+
 ## Previsão da IA em tempo real
 
 O painel mostra lado a lado o **gráfico real** (ticks ou velas de 1 min, direto da Deriv) e a **previsão da IA** (preço real recente, caminho previsto para os próximos `BOT_HORIZON` ticks, faixa de 95% e setas de acerto/erro das previsões já conferidas). Gráficos feitos com TradingView Lightweight Charts.
