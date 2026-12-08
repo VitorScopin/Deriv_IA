@@ -177,7 +177,14 @@ class BacktestIn(BaseModel):
     profile: str = "moderado"
     duration: int = 0  # 0 = ticks; >0 = minutos (usa velas)
     stake: float = 1.0
-    payout: float = 0.95
+    payout: float | None = None  # None = mediana das cotações reais salvas (ou 95% se não houver)
+
+
+def _payout_for(symbol: str, duration: int, given: float | None) -> tuple[float, str]:
+    if given is not None:
+        return given, "informado"
+    q = storage.payout_ratio(symbol, f"{duration} min" if duration else "ticks")
+    return (q["median"], f"mediana de {q['n']} cotações reais") if q else (0.95, "presumido (sem cotações salvas)")
 
 
 @app.post("/api/backtest")
@@ -189,20 +196,22 @@ async def backtest(body: BacktestIn, request: Request):
 
     if body.profile not in PROFILES or body.duration not in DURATIONS:
         raise HTTPException(400, "Perfil ou prazo inválido")
-    if not 0.1 <= body.payout <= 2.0 or body.stake <= 0:
+    if (body.payout is not None and not 0.1 <= body.payout <= 2.0) or body.stake <= 0:
         raise HTTPException(400, "Payout ou valor inválido")
+    payout, source = _payout_for(body.symbol, body.duration, body.payout)
     from bot.backtest import load_rows
 
     rows, kw = load_rows(storage, body.symbol, body.duration, engine.time_key, settings.horizon)
     if len(rows) < 600:
         raise HTTPException(400, f"Histórico curto ({len(rows)} pontos). Deixe o robô coletando mais um pouco.")
-    return await asyncio.to_thread(run_backtest, rows, symbol=body.symbol, profile=body.profile,
-                                   stake=body.stake, payout=body.payout, **kw)
+    res = await asyncio.to_thread(run_backtest, rows, symbol=body.symbol, profile=body.profile,
+                                  stake=body.stake, payout=payout, **kw)
+    return {**res, "payout_source": source}
 
 
 class ScanIn(BaseModel):
     profile: str = "moderado"
-    payout: float = 0.95
+    payout: float | None = None
 
 
 SCAN: dict = {"running": False, "results": [], "done": 0, "total": 0}
@@ -214,7 +223,7 @@ async def scan_start(body: ScanIn, request: Request):
     local_only(request)
     from bot.trader import PROFILES
 
-    if body.profile not in PROFILES or not 0.1 <= body.payout <= 2.0:
+    if body.profile not in PROFILES or (body.payout is not None and not 0.1 <= body.payout <= 2.0):
         raise HTTPException(400, "Perfil ou payout inválido")
     if SCAN["running"]:
         raise HTTPException(409, "A busca já está rodando")
@@ -234,7 +243,8 @@ async def _scan(combos, profile, payout):
         for symbol, duration in combos:
             rows, kw = load_rows(storage, symbol, duration, engine.time_key, settings.horizon)
             if len(rows) >= 600:
-                res = await asyncio.to_thread(run_backtest, rows, symbol=symbol, profile=profile, payout=payout, **kw)
+                pay, _ = _payout_for(symbol, duration, payout)
+                res = await asyncio.to_thread(run_backtest, rows, symbol=symbol, profile=profile, payout=pay, **kw)
                 tested.append((symbol, duration, res))
             else:
                 SCAN["results"].append({"symbol": symbol, "duration": duration, "skipped": f"histórico curto ({len(rows)} pontos)"})
@@ -242,7 +252,8 @@ async def _scan(combos, profile, payout):
         n = max(1, len(tested))  # correção por testar várias combinações (Bonferroni)
         for symbol, duration, res in tested:
             SCAN["results"].append({"symbol": symbol, "duration": duration, "trades": res["trades"],
-                                    "profit": res["profit"], "win_rate": res["win_rate"], "proof": proof(res, n)})
+                                    "profit": res["profit"], "win_rate": res["win_rate"], "payout": res["payout"],
+                                    "random_profit": res["random"]["profit"], "proof": proof(res, n)})
         SCAN["results"].sort(key=lambda r: (not (r.get("proof") or {}).get("ok"), "proof" not in r, -(r.get("profit") or 0)))
     finally:
         SCAN["running"] = False

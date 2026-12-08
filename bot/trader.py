@@ -71,6 +71,7 @@ class TraderConfig:
 
 
 DURATIONS = (0, 1, 2, 3, 5, 10, 15)
+MIN_STAKE = 0.35  # menor valor aceito pela Deriv
 
 
 @dataclass
@@ -138,6 +139,8 @@ class Trader:
     async def start(self, cfg: TraderConfig) -> None:
         if self.active:
             raise RuntimeError("O robô já está operando")
+        if self._busy or self.session.open_contract:
+            raise RuntimeError("Ainda há um contrato da sessão anterior aberto. Espere a liquidação antes de reiniciar")
         cfg = self.validate(cfg)
         self.config = cfg
         self.session = Session(state="preparando", started_at=time.time())
@@ -170,7 +173,10 @@ class Trader:
         was_running = self.session.started_at is not None and self.session.state != "parado"
         self.session.state, self.session.reason = state, reason
         self._note(reason)
-        if was_running:
+        if was_running and self.session.open_contract:
+            # o contrato aberto continua sendo acompanhado; o relatório sai quando ele for liquidado
+            self._note(f"Aguardando a liquidação do contrato #{self.session.open_contract.get('contract_id')} para fechar o relatório.")
+        elif was_running:
             self._save_report()
         if self._task and self._task is not asyncio.current_task():
             self._task.cancel()
@@ -265,7 +271,9 @@ class Trader:
                     return await self.stop(f"Não consegui ler o saldo: {e}", "erro")
                 self.session.state = "operando"
                 self._note(f"Conectado na conta {eng.account} ({self._currency}). Aguardando sinal.")
-                if PROFILES[self.config.profile].require_proof:
+                if not await self._reconcile():
+                    return
+                if PROFILES[self.config.profile].require_proof or self.config.mode == "real":
                     self._proof_task = asyncio.create_task(self._proof_loop())
                 return
         await self.stop("A conexão demorou demais para ficar pronta", "erro")
@@ -277,9 +285,15 @@ class Trader:
         fora da amostra, os perfis Conservador e Moderado não operam."""
         from .backtest import load_rows, proof, run_backtest
         eng, cfg = self.engine, self.config
+        last_n = last_epoch = None
         while self.active:
             try:
                 rows, kw = load_rows(eng.storage, cfg.symbol, cfg.duration, eng.time_key, eng.settings.horizon)
+                new = 0 if last_epoch is None else sum(1 for r in rows if r[0] > last_epoch)
+                if last_n is not None and len(rows) >= 600 and new < 200:
+                    await asyncio.sleep(300)  # pouca coisa nova: não vale refazer o backtest ainda
+                    continue
+                await self._fetch_payout()
                 if len(rows) < 600:
                     self.proof = {"ok": False, "pending": True, "points": len(rows),
                                   "reason": f"Histórico curto para provar vantagem ({len(rows)}/600 pontos)"}
@@ -287,6 +301,8 @@ class Trader:
                     res = await asyncio.to_thread(run_backtest, rows, symbol=cfg.symbol, profile=cfg.profile,
                                                   payout=self._payout_ratio, **kw)
                     self.proof = proof(res)
+                    self.proof["payout"] = round(self._payout_ratio, 4)
+                    last_n, last_epoch = len(rows), rows[-1][0]
                     pv = self.proof["p_value"]
                     self._note(("Vantagem comprovada no backtest" if self.proof["ok"] else "Backtest sem vantagem comprovada")
                                + f": {res['trades']} operações, lucro {res['profit']:+.2f}, chance de sorte "
@@ -296,6 +312,59 @@ class Trader:
             except Exception as e:  # noqa: BLE001
                 self.proof = {"ok": False, "reason": f"Falha no backtest: {e}"}
             await asyncio.sleep(120 if (self.proof or {}).get("pending") else self.PROOF_EVERY)
+
+    async def _fetch_payout(self) -> None:
+        """Pede uma cotação só para saber o payout real (sem comprar), para a prova não usar um valor presumido."""
+        cfg, eng = self.config, self.engine
+        try:
+            pr = (await eng.request({"proposal": 1, "amount": cfg.stake, "basis": "stake", "contract_type": "CALL",
+                                     "currency": self._currency or "USD", "duration": cfg.duration or eng.settings.horizon,
+                                     "duration_unit": "m" if cfg.duration else "t",
+                                     "underlying_symbol": cfg.symbol})).get("proposal") or {}
+            ask, payout = float(pr.get("ask_price", 0)), float(pr.get("payout", 0))
+            if ask > 0 and payout > 0:
+                self._payout_ratio = max(0.1, payout / ask - 1)
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        stored = eng.storage.payout_ratio(cfg.symbol, self.duration_label())
+        if stored:
+            self._payout_ratio = stored["median"]
+
+    async def _reconcile(self) -> bool:
+        """Antes de operar, resolve contratos que ficaram abertos (por exemplo, se o app foi fechado)."""
+        eng = self.engine
+        for oc in eng.storage.open_contracts(self.config.mode):
+            cid = oc["contract_id"]
+            try:
+                poc = (await eng.request({"proposal_open_contract": 1, "contract_id": cid})).get("proposal_open_contract") or {}
+            except Exception as e:  # noqa: BLE001
+                await self.stop(f"Não consegui conferir o contrato #{cid} pendente: {e}", "erro")
+                return False
+            if poc.get("is_sold") or poc.get("status") in ("won", "lost", "sold"):
+                eng.storage.upsert_trade(oc["mode"], oc["account"] or eng.account, {**poc, "contract_id": cid},
+                                         source="robo", strategy=(oc["data"] or {}).get("strategy"))
+                eng.storage.remove_open_contract(cid)
+                self._note(f"Contrato pendente #{cid} conferido: {float(poc.get('profit', 0) or 0):+.2f}")
+            else:
+                await self.stop(f"O contrato #{cid} de uma sessão anterior ainda está aberto. Espere ele terminar.", "erro")
+                return False
+        return True
+
+    def _risk_check(self, stake: float) -> tuple[float | None, str]:
+        """Gerente de risco central: limita o valor ao que falta para o stop da sessão e ao limite diário."""
+        cfg, s, eng = self.config, self.session, self.engine
+        remaining = round(cfg.stop_loss + s.profit, 2)
+        limit = eng.settings.daily_max_loss
+        if limit > 0:
+            day_start = int(time.time()) - int(time.time()) % 86400
+            day = eng.storage.day_profit(cfg.mode, day_start)
+            remaining = min(remaining, round(limit + day, 2))
+            if limit + day < MIN_STAKE:
+                return None, f"Limite de perda diária atingido ({day:+.2f} hoje, somando robô e manual)"
+        if remaining < MIN_STAKE:
+            return None, f"Stop de perda atingido: só restam {max(0.0, remaining):.2f} até o limite"
+        return min(stake, remaining), ""
 
     def _predictor(self):
         if self._pred_key:
@@ -344,7 +413,8 @@ class Trader:
         if strength <= 0 or strength < need:
             sig["reason"] = f"Sinal {p:.1%} ainda fraco: precisa de {0.5 + need:.1%} ou mais"
             return None
-        if prof.require_proof and self.enforce_proof and not (self.proof or {}).get("ok"):
+        needs_proof = prof.require_proof or self.config.mode == "real"  # no real, todo perfil precisa de prova
+        if needs_proof and self.enforce_proof and not (self.proof or {}).get("ok"):
             pf = self.proof
             if pf is None:
                 sig["reason"] = "Rodando o backtest para provar vantagem antes de operar"
@@ -380,12 +450,15 @@ class Trader:
             if predictor is None:
                 return
             direction, p, rank = choice
+            session = self.session
             stake = cfg.stake
-            if prof.max_stake_mult > 1:  # agressivo: mais valor nos sinais mais fortes
+            if prof.max_stake_mult > 1 and (self.proof or {}).get("ok"):  # agressivo: mais valor só com vantagem comprovada
                 conf = (rank - prof.percentile) / max(1e-9, 1 - prof.percentile)
                 stake = round(cfg.stake * min(prof.max_stake_mult, 1 + max(0.0, conf) * (prof.max_stake_mult - 1)), 2)
-            remaining_loss = cfg.stop_loss + self.session.profit
-            stake = min(stake, max(0.35, round(remaining_loss, 2)))
+            stake, why = self._risk_check(stake)
+            if stake is None:
+                return await self.stop(why, "stop")
+            t0 = time.monotonic()
             proposal = await eng.request({
                 "proposal": 1, "amount": stake, "basis": "stake", "contract_type": direction,
                 "currency": self._currency, "duration": cfg.duration or predictor.horizon, "duration_unit": "m" if cfg.duration else "t",
@@ -397,6 +470,12 @@ class Trader:
                 return
             breakeven = ask / payout
             self._payout_ratio = max(0.1, payout / ask - 1)
+            try:
+                spot = (pr.get("spot") or (eng.last_tick.get(cfg.symbol) or {}).get("quote"))
+                eng.storage.add_quote(cfg.symbol, direction, self.duration_label(), ask, payout,
+                                      int((time.monotonic() - t0) * 1000), float(spot) if spot is not None else None)
+            except Exception:  # noqa: BLE001
+                pass
             if prof.require_edge:
                 ens = predictor.scores["conjunto"]
                 if ens.hits / max(ens.total, 1) < breakeven:
@@ -409,7 +488,9 @@ class Trader:
                 if p < breakeven + prof.edge:
                     self.signal["reason"] = f"Chance {p:.1%} abaixo do empate do payout ({breakeven + prof.edge:.1%})"
                     return
-            if self.session.state != "operando":
+            if self.session is not session or session.state != "operando":
+                return
+            if ask > stake + 1e-9:  # a cotação não pode passar do que o gerente de risco liberou
                 return
             if cfg.mode == "real" and ask > eng.settings.real_max_order:
                 return await self.stop("Valor acima do teto por ordem", "erro")
@@ -427,11 +508,14 @@ class Trader:
                      "buy_time": int(b.get("purchase_time") or b.get("start_time") or time.time()),
                      "entry_epoch": tick.get("epoch"), "entry_spot": tick.get("quote"),
                      "duration": self.duration_label(), "exit_epoch": None, "exit_spot": None, "profit": None}
-            self.session.history.append(entry)
-            self.session.open_contract = {"contract_id": cid, "type": direction, "stake": ask, "payout": payout, "p": p,
+            session.history.append(entry)
+            if cid is not None:
+                eng.storage.add_open_contract(cid, cfg.mode, eng.account, cfg.symbol, session.started_at,
+                                              {"strategy": f"{cfg.profile}:{direction}:{p:.3f}", "entry": entry})
+            session.open_contract = {"contract_id": cid, "type": direction, "stake": ask, "payout": payout, "p": p,
                                           "entry_epoch": entry["entry_epoch"], "entry_spot": entry["entry_spot"]}
             self._note(f"Comprou {'SOBE' if direction == 'CALL' else 'DESCE'} {ask:g} {self._currency} (IA {p:.0%}, paga {payout:g}). Contrato #{cid}")
-            await self._settle(cid, direction, p, entry)
+            await self._settle(cid, direction, p, entry, session)
         except Exception as e:  # noqa: BLE001
             log.exception("Falha no robô")
             if self.active:
@@ -439,8 +523,9 @@ class Trader:
         finally:
             self._busy = False
 
-    async def _settle(self, cid: Any, direction: str, p: float, entry: dict) -> None:
+    async def _settle(self, cid: Any, direction: str, p: float, entry: dict, session: Session | None = None) -> None:
         eng, cfg = self.engine, self.config
+        session = session or self.session
         poc: dict = {}
         limit = cfg.duration * 60 + 180 if cfg.duration else 180
         for _ in range(limit):
@@ -454,7 +539,7 @@ class Trader:
         else:
             return await self.stop(f"Contrato #{cid} sem resultado. Confira a carteira.", "erro")
         profit = float(poc.get("profit", 0) or 0)
-        s = self.session
+        s = session  # sempre a sessão que comprou, mesmo que outra já tenha começado
         s.profit = round(s.profit + profit, 2)
         s.peak = max(s.peak, s.profit)
         s.max_drawdown = max(s.max_drawdown, s.peak - s.profit)
@@ -480,11 +565,18 @@ class Trader:
             s.streak += 1
         eng.storage.upsert_trade(cfg.mode, eng.account, {**poc, "contract_id": cid}, source="robo",
                                  strategy=f"{cfg.profile}:{direction}:{p:.3f}")
+        if cid is not None:
+            eng.storage.remove_open_contract(cid)
+        if s is not self.session or s.state not in ("operando", "aguardando"):
+            self._note(f"Contrato #{cid} liquidado depois da parada: {profit:+.2f}")
+            if s is self.session:
+                self._save_report()
+            return
         self._note(f"{'Ganhou' if profit > 0 else 'Perdeu'} {profit:+.2f}. Sessão: {s.profit:+.2f} {self._currency}")
         prof = PROFILES[cfg.profile]
         if s.profit >= cfg.target:
             await self.stop(f"Meta atingida: {s.profit:+.2f} {self._currency}", "meta")
-        elif -s.profit >= cfg.stop_loss:
+        elif -s.profit >= cfg.stop_loss - MIN_STAKE + 1e-9:
             await self.stop(f"Stop de perda atingido: {s.profit:+.2f} {self._currency}", "stop")
         elif s.streak >= prof.max_losses:
             await self.stop(f"{s.streak} perdas seguidas. Robô pausado por segurança.", "stop")

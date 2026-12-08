@@ -78,6 +78,16 @@ Ideias estudadas em projetos abertos de IA para trading e reescritas do zero aqu
 - **Prova de vantagem antes de operar:** os perfis Conservador e Moderado rodam o backtest com o histórico salvo ao iniciar e a cada 30 min, e só operam se houver lucro, chance de sorte abaixo de 5% e lucro em 3 de 4 blocos de tempo. O Agressivo opera sem essa prova.
 - **Busca de vantagem** (aba Relatório): testa cada ativo salvo por ticks, 1 min e 5 min, com a chance de sorte corrigida pelo número de testes (Bonferroni), e mostra só o que passa na prova.
 
+### Correções da auditoria (dez/2026)
+
+- **Stop-loss nunca é ultrapassado:** o valor da entrada fica limitado ao que falta até o stop; se faltar menos que 0,35, o robô para. Limite diário opcional `BOT_DAILY_MAX_LOSS` soma robô e operações manuais sincronizadas.
+- **Sessões não se misturam:** cada contrato é liquidado na sessão que o comprou; parar com contrato aberto espera a liquidação para fechar o relatório; não dá para reiniciar com contrato aberto.
+- **Contratos pendentes persistidos** (tabela `open_contracts`) e conferidos ao iniciar.
+- **Sem aprendizado duplicado:** o modelo salvo guarda `trained_until` e não reaprende ticks já vistos.
+- **Conta real exige prova de vantagem em todos os perfis**; no Agressivo, o aumento do valor só vale com vantagem comprovada.
+- **Backtest fiel ao Rise/Fall:** entrada no tick (ou vela) seguinte ao sinal, empate perde, treino determinístico, payout pela mediana das cotações reais salvas, comparação com direção aleatória nas mesmas entradas e tabela de calibração. A prova também exige ganhar do aleatório.
+- Cotações e latência registradas (tabela `quotes`); o campo `trading` do status agora reflete o robô.
+
 Aviso honesto: índices sintéticos da Deriv são gerados aleatoriamente, e estudos como o [dukepsk-lab/OPX](https://github.com/dukepsk-lab/OPX) concluem que IA não vence opções binárias de 1 minuto. Esses recursos servem para o robô **evitar** entradas ruins, não para garantir lucro. Use a conta demo.
 
 ## Motor do robô (etapa 1)

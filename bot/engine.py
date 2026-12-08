@@ -157,7 +157,7 @@ class Engine:
             "trades_synced": self.trades_synced,
             "last_error": self.last_error,
             "started_at": self.started_at,
-            "trading": False,  # etapa 1: sem ordens automáticas
+            "trading": bool(getattr(self, "trader", None) and self.trader.active),
         }
 
     # ---- laço principal com reconexão ----

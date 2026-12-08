@@ -118,12 +118,14 @@ class Predictor:
         self.drift = Adwin()  # mudança de comportamento no acerto do conjunto (ADWIN, como no river)
         self.last_drift: int | None = None  # previsão conferida em que a última mudança foi detectada
         self.resolved = 0
-        self.hmm = VolHMM()  # regime de volatilidade calmo/agitado (HMM, como no hmmlearn)
+        self.hmm = VolHMM()
+        self.trained_until: int | None = None  # época do último tick já usado no aprendizado (evita aprender duas vezes)  # regime de volatilidade calmo/agitado (HMM, como no hmmlearn)
 
     # ---- estado salvo no banco ----
     def state(self) -> dict:
         return {"weights": self.weights, "coef": self.coef, "scores": {k: vars(v) for k, v in self.scores.items()},
-                "band_scale": self.band_scale, "platt": self.platt, "meta_coef": self.meta_coef, "meta_n": self.meta_n}
+                "band_scale": self.band_scale, "platt": self.platt, "meta_coef": self.meta_coef, "meta_n": self.meta_n,
+                "trained_until": int(self.epochs[-1]) if self.epochs else self.trained_until, "version": 2}
 
     def price_stats(self) -> dict:
         e = list(self.price_err)
@@ -147,6 +149,10 @@ class Predictor:
             self.band_scale = min(4.0, max(0.25, float(state.get("band_scale", 1.0))))
         except (TypeError, ValueError):
             pass
+        try:
+            self.trained_until = int(state["trained_until"]) if state.get("trained_until") is not None else None
+        except (TypeError, ValueError):
+            self.trained_until = None
         pl = state.get("platt") or []
         if len(pl) == 2:
             self.platt = [float(v) for v in pl]
@@ -203,8 +209,12 @@ class Predictor:
         return pred
 
     def warm_up(self, rows: list[tuple[int, float]], train_last: int = 1500) -> None:
-        """Carrega histórico; treina só nos últimos `train_last` ticks para não demorar."""
+        """Carrega histórico; treina só nos últimos `train_last` ticks para não demorar, e nunca
+        de novo em ticks que o modelo salvo já usou (`trained_until`): sem aprendizado duplicado."""
         cut = max(0, len(rows) - train_last)
+        if self.trained_until is not None:
+            seen = sum(1 for r in rows if int(r[0]) <= self.trained_until)
+            cut = max(cut, seen)
         for row in rows[:cut]:
             epoch, quote = row[0], row[1]
             ohlc = row[2] if len(row) > 2 else None
@@ -335,7 +345,13 @@ class Predictor:
                 self.price_err.append((abs(price - p.median), abs(price - p.price), inside))
                 self.band_scale = min(4.0, max(0.25, self.band_scale * math.exp(0.02 * ((0.0 if inside else 1.0) - 0.2))))
             if price == p.price:
-                continue  # empate: não ensina nada
+                # empate: os métodos não aprendem nada, mas no Rise/Fall padrão o contrato perde;
+                # por isso conta como erro do conjunto, para o acerto medido não ficar otimista
+                sc = self.scores["conjunto"]
+                sc.total += 1
+                sc.brier += max(p.ensemble, 1 - p.ensemble) ** 2
+                self.results.append({"epoch": p.epoch, "p_up": p.ensemble, "up": None, "hit": False})
+                continue
             up = price > p.price
             for m, prob in p.probs.items():
                 self.scores[m].add(prob, up)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 import os
 import sqlite3
 import threading
@@ -69,6 +70,27 @@ CREATE TABLE IF NOT EXISTS model_state (
     state TEXT NOT NULL,
     updated INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS open_contracts (
+    contract_id INTEGER PRIMARY KEY,
+    mode TEXT NOT NULL,
+    account TEXT,
+    symbol TEXT,
+    session_started REAL,
+    data TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quotes (
+    t INTEGER NOT NULL,
+    symbol TEXT NOT NULL,
+    contract_type TEXT NOT NULL,
+    duration TEXT NOT NULL,
+    ask REAL NOT NULL,
+    payout REAL NOT NULL,
+    latency_ms INTEGER,
+    spot REAL
+);
+CREATE INDEX IF NOT EXISTS quotes_symbol ON quotes (symbol, duration, t);
 CREATE INDEX IF NOT EXISTS trades_sell_time ON trades (mode, account, sell_time);
 """
 
@@ -126,6 +148,49 @@ class Storage:
                 "SELECT epoch, quote FROM ticks WHERE symbol = ? ORDER BY epoch DESC LIMIT ?", (symbol, limit)
             ).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    # ---- contratos abertos (reconciliação depois de reinício) ----
+    def add_open_contract(self, cid: int, mode: str, account: str | None, symbol: str, session_started: float | None,
+                          data: dict) -> None:
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO open_contracts VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             (int(cid), mode, account, symbol, session_started, json.dumps(data), int(time.time())))
+
+    def remove_open_contract(self, cid: int) -> None:
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM open_contracts WHERE contract_id = ?", (int(cid),))
+
+    def open_contracts(self, mode: str | None = None) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM open_contracts" + (" WHERE mode = ?" if mode else ""),
+                                    (mode,) if mode else ()).fetchall()
+        return [{**dict(r), "data": json.loads(r["data"])} for r in rows]
+
+    # ---- cotações (payout real e latência) ----
+    def add_quote(self, symbol: str, contract_type: str, duration: str, ask: float, payout: float,
+                  latency_ms: int | None, spot: float | None) -> None:
+        with self._lock, self._db:
+            self._db.execute("INSERT INTO quotes VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                             (int(time.time()), symbol, contract_type, duration, float(ask), float(payout), latency_ms, spot))
+
+    def payout_ratio(self, symbol: str, duration: str, limit: int = 200) -> dict | None:
+        """Lucro líquido mediano por 1 apostado nas últimas cotações reais deste ativo e prazo."""
+        with self._lock:
+            rows = self._db.execute("SELECT ask, payout, latency_ms FROM quotes WHERE symbol = ? AND duration = ? "
+                                    "ORDER BY t DESC LIMIT ?", (symbol, duration, limit)).fetchall()
+        if not rows:
+            return None
+        ratios = sorted(r["payout"] / r["ask"] - 1 for r in rows if r["ask"] > 0)
+        lat = sorted(r["latency_ms"] for r in rows if r["latency_ms"] is not None)
+        return {"n": len(ratios), "median": ratios[len(ratios) // 2],
+                "latency_ms": lat[len(lat) // 2] if lat else None}
+
+    def day_profit(self, mode: str, since: int) -> float:
+        """Resultado de todas as operações (robô e manuais sincronizadas) vendidas desde `since`."""
+        with self._lock:
+            r = self._db.execute("SELECT COALESCE(SUM(profit), 0) FROM trades WHERE mode = ? AND sell_time >= ?",
+                                 (mode, int(since))).fetchone()
+        return float(r[0] or 0)
 
     def symbols(self) -> list[str]:
         with self._lock:
