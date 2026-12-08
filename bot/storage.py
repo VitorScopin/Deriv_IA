@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS predictions (
     PRIMARY KEY (symbol, epoch, horizon)
 ) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    profit REAL NOT NULL,
+    report TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS model_state (
     symbol TEXT PRIMARY KEY,
     state TEXT NOT NULL,
@@ -205,3 +214,25 @@ class Storage:
         with self._lock:
             row = self._db.execute("SELECT state FROM model_state WHERE symbol = ?", (symbol,)).fetchone()
         return json.loads(row["state"]) if row else None
+
+    # ---- relatórios de sessão do robô ----
+    def save_session(self, report: dict) -> int:
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "INSERT INTO sessions (started_at, ended_at, mode, profit, report) VALUES (?, ?, ?, ?, ?)",
+                (int(report["started_at"]), int(report["ended_at"]), report["config"]["mode"], report["summary"]["profit"],
+                 json.dumps(report, ensure_ascii=False)),
+            )
+            return int(cur.lastrowid)
+
+    def list_sessions(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, started_at, ended_at, mode, profit FROM sessions ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_session(self, session_id: int) -> dict | None:
+        with self._lock:
+            row = self._db.execute("SELECT id, report FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        return {**json.loads(row["report"]), "id": row["id"]} if row else None

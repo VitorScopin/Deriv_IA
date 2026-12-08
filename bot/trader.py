@@ -54,6 +54,10 @@ class TraderConfig:
     stake: float = 1.0
     target: float = 10.0
     stop_loss: float = 0.0  # 0 = usa o sugerido pelo perfil
+    duration: int = 0  # 0 = por ticks (horizonte da IA); >0 = minutos
+
+
+DURATIONS = (0, 1, 2, 3, 5, 10, 15)
 
 
 @dataclass
@@ -68,6 +72,9 @@ class Session:
     streak: int = 0
     open_contract: dict | None = None
     log: list[dict] = field(default_factory=list)
+    history: list[dict] = field(default_factory=list)  # cada operação: entrada, saída, resultado
+    peak: float = 0.0
+    max_drawdown: float = 0.0
 
 
 class Trader:
@@ -79,6 +86,8 @@ class Trader:
         self._last_trade = 0.0
         self._currency = ""
         self._task: asyncio.Task | None = None
+        self._pred_key: tuple | None = None  # None = previsor de ticks
+        self.last_report: dict | None = None
 
     # ---- controle ----
     @property
@@ -93,6 +102,8 @@ class Trader:
             raise ValueError("O robô opera só em conta demo ou real")
         if not (0.35 <= cfg.stake <= 10000):
             raise ValueError("Valor base deve ficar entre 0,35 e 10.000")
+        if cfg.duration not in DURATIONS:
+            raise ValueError("Duração inválida")
         if cfg.target <= 0:
             raise ValueError("Defina uma meta de lucro maior que zero")
         prof = PROFILES[cfg.profile]
@@ -111,7 +122,10 @@ class Trader:
         cfg = self.validate(cfg)
         self.config = cfg
         self.session = Session(state="preparando", started_at=time.time())
-        self._note(f"Iniciando no perfil {PROFILES[cfg.profile].label}: base {cfg.stake:g}, meta +{cfg.target:g}, stop -{cfg.stop_loss:g}")
+        self.last_report = None
+        self._pred_key = None
+        self._note(f"Iniciando no perfil {PROFILES[cfg.profile].label}: base {cfg.stake:g}, meta +{cfg.target:g}, "
+                   f"stop -{cfg.stop_loss:g}, operações de {self.duration_label()}")
         eng = self.engine
         try:
             if not eng.running or eng.mode != cfg.mode:
@@ -124,11 +138,18 @@ class Trader:
             raise
         self._task = asyncio.create_task(self._wait_ready())
 
+    def duration_label(self, cfg: TraderConfig | None = None) -> str:
+        cfg = cfg or self.config
+        return f"{cfg.duration} min" if cfg.duration else "ticks"
+
     async def stop(self, reason: str = "Parado por você", state: str = "parado") -> None:
         if self.session.state in ("parado", "meta", "stop", "erro") and state == "parado":
             return
+        was_running = self.session.started_at is not None and self.session.state != "parado"
         self.session.state, self.session.reason = state, reason
         self._note(reason)
+        if was_running:
+            self._save_report()
         if self._task and self._task is not asyncio.current_task():
             self._task.cancel()
 
@@ -141,7 +162,59 @@ class Trader:
             "config": asdict(self.config),
             "profiles": [asdict(p) for p in PROFILES.values()],
             "currency": self._currency,
+            "history": s.history[-200:],
+            "durations": list(DURATIONS),
+            "report_id": (self.last_report or {}).get("id"),
         }
+
+    # ---- relatório ----
+    def report(self) -> dict:
+        s, cfg = self.session, self.config
+        h = [x for x in s.history if x.get("profit") is not None]
+        profits = [x["profit"] for x in h]
+        wins = [x for x in h if x["profit"] > 0]
+        by_dir = {}
+        for d in ("CALL", "PUT"):
+            rows = [x for x in h if x["direction"] == d]
+            by_dir["SOBE" if d == "CALL" else "DESCE"] = {
+                "trades": len(rows), "wins": sum(1 for x in rows if x["profit"] > 0),
+                "profit": round(sum(x["profit"] for x in rows), 2)}
+        ended = time.time()
+        return {
+            "started_at": s.started_at or ended,
+            "ended_at": ended,
+            "duration_s": int(ended - (s.started_at or ended)),
+            "end_state": s.state,
+            "end_reason": s.reason,
+            "account": self.engine.account,
+            "currency": self._currency,
+            "config": {**asdict(cfg), "duration_label": self.duration_label(), "profile_label": PROFILES[cfg.profile].label},
+            "summary": {
+                "trades": len(h),
+                "wins": len(wins),
+                "losses": len(h) - len(wins),
+                "win_rate": (len(wins) / len(h)) if h else None,
+                "profit": round(sum(profits), 2),
+                "staked": round(sum(x["stake"] for x in h), 2),
+                "roi": (sum(profits) / sum(x["stake"] for x in h)) if h else None,
+                "best": max(profits) if profits else None,
+                "worst": min(profits) if profits else None,
+                "max_drawdown": round(s.max_drawdown, 2),
+                "avg_confidence": (sum(x["p"] for x in h) / len(h)) if h else None,
+                "by_direction": by_dir,
+                "target_reached": s.profit >= cfg.target,
+            },
+            "trades": h,
+            "log": s.log,
+        }
+
+    def _save_report(self) -> None:
+        try:
+            rep = self.report()
+            rep["id"] = self.engine.storage.save_session(rep)
+            self.last_report = rep
+        except Exception:  # noqa: BLE001
+            log.exception("Falha ao salvar relatório")
 
     # ---- ciclo ----
     async def _wait_ready(self) -> None:
@@ -153,6 +226,11 @@ class Trader:
             if eng.state == "erro":
                 return await self.stop(eng.last_error or "Falha ao conectar", "erro")
             if eng.state == "coletando" and eng.mode == self.config.mode and eng.predictor(self.config.symbol):
+                if self.config.duration:
+                    g = 60 if self.config.duration <= 10 else 300
+                    h = max(1, self.config.duration * 60 // g)
+                    await eng.ensure_time_predictor(self.config.symbol, g, h)
+                    self._pred_key = (self.config.symbol, g, h)
                 try:
                     bal = await eng.request({"balance": 1})
                     self._currency = (bal.get("balance") or {}).get("currency", "") or "USD"
@@ -163,9 +241,14 @@ class Trader:
                 return
         await self.stop("A conexão demorou demais para ficar pronta", "erro")
 
-    def on_prediction(self, symbol: str, pred: dict) -> None:
-        """Chamado pelo motor a cada nova previsão."""
-        if self.session.state != "operando" or symbol != self.config.symbol or self._busy:
+    def _predictor(self):
+        if self._pred_key:
+            return self.engine.time_predictors.get(self._pred_key)
+        return self.engine.predictor(self.config.symbol)
+
+    def on_prediction(self, symbol: str, pred: dict, key: tuple | None = None) -> None:
+        """Chamado pelo motor a cada nova previsão (de ticks, ou de velas quando key é dado)."""
+        if self.session.state != "operando" or symbol != self.config.symbol or self._busy or key != self._pred_key:
             return
         if time.time() - self._last_trade < PROFILES[self.config.profile].cooldown:
             return
@@ -189,7 +272,7 @@ class Trader:
     async def _consider(self, pred: dict) -> None:
         try:
             eng, cfg, prof = self.engine, self.config, PROFILES[self.config.profile]
-            predictor = eng.predictor(cfg.symbol)
+            predictor = self._predictor()
             if predictor is None:
                 return
             choice = self.decide(pred, predictor.scores)
@@ -205,7 +288,7 @@ class Trader:
             stake = min(stake, max(0.35, round(remaining_loss, 2)))
             proposal = await eng.request({
                 "proposal": 1, "amount": stake, "basis": "stake", "contract_type": direction,
-                "currency": self._currency, "duration": predictor.horizon, "duration_unit": "t",
+                "currency": self._currency, "duration": cfg.duration or predictor.horizon, "duration_unit": "m" if cfg.duration else "t",
                 "underlying_symbol": cfg.symbol,
             })
             pr = proposal.get("proposal") or {}
@@ -234,9 +317,16 @@ class Trader:
             cid = b.get("contract_id")
             self._last_trade = time.time()
             self.session.trades += 1
-            self.session.open_contract = {"contract_id": cid, "type": direction, "stake": ask, "payout": payout, "p": p}
+            tick = eng.last_tick.get(cfg.symbol) or {}
+            entry = {"contract_id": cid, "direction": direction, "stake": ask, "payout": payout, "p": round(p, 4),
+                     "buy_time": int(b.get("purchase_time") or b.get("start_time") or time.time()),
+                     "entry_epoch": tick.get("epoch"), "entry_spot": tick.get("quote"),
+                     "duration": self.duration_label(), "exit_epoch": None, "exit_spot": None, "profit": None}
+            self.session.history.append(entry)
+            self.session.open_contract = {"contract_id": cid, "type": direction, "stake": ask, "payout": payout, "p": p,
+                                          "entry_epoch": entry["entry_epoch"], "entry_spot": entry["entry_spot"]}
             self._note(f"Comprou {'SOBE' if direction == 'CALL' else 'DESCE'} {ask:g} {self._currency} (IA {p:.0%}, paga {payout:g}). Contrato #{cid}")
-            await self._settle(cid, direction, p)
+            await self._settle(cid, direction, p, entry)
         except Exception as e:  # noqa: BLE001
             log.exception("Falha no robô")
             if self.active:
@@ -244,10 +334,11 @@ class Trader:
         finally:
             self._busy = False
 
-    async def _settle(self, cid: Any, direction: str, p: float) -> None:
+    async def _settle(self, cid: Any, direction: str, p: float, entry: dict) -> None:
         eng, cfg = self.engine, self.config
         poc: dict = {}
-        for _ in range(600):
+        limit = cfg.duration * 60 + 180 if cfg.duration else 180
+        for _ in range(limit):
             await asyncio.sleep(1)
             try:
                 poc = (await eng.request({"proposal_open_contract": 1, "contract_id": cid})).get("proposal_open_contract") or {}
@@ -260,7 +351,22 @@ class Trader:
         profit = float(poc.get("profit", 0) or 0)
         s = self.session
         s.profit = round(s.profit + profit, 2)
+        s.peak = max(s.peak, s.profit)
+        s.max_drawdown = max(s.max_drawdown, s.peak - s.profit)
         s.open_contract = None
+
+        def num(*keys):
+            for k in keys:
+                try:
+                    return float(poc[k])
+                except (KeyError, TypeError, ValueError):
+                    continue
+            return None
+        entry["entry_spot"] = num("entry_spot", "entry_tick") or entry["entry_spot"]
+        entry["entry_epoch"] = int(num("entry_tick_time", "entry_spot_time") or entry["entry_epoch"] or entry["buy_time"])
+        entry["exit_spot"] = num("exit_spot", "exit_tick", "sell_spot", "current_spot")
+        entry["exit_epoch"] = int(num("exit_tick_time", "sell_spot_time", "sell_time", "date_expiry") or time.time())
+        entry["profit"] = round(profit, 2)
         if profit > 0:
             s.wins += 1
             s.streak = 0

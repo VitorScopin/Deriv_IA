@@ -39,6 +39,7 @@ class Engine:
         self.trades_synced = 0
         self.started_at: float | None = None
         self.predictors: dict[str, Predictor] = {}
+        self.time_predictors: dict[tuple[str, int, int], Predictor] = {}  # (ativo, granularidade, horizonte)
         self.trader = Trader(self)
 
     # ---- controle ----
@@ -77,6 +78,10 @@ class Engine:
             self.storage.add_predictions(symbol, pred.horizon, rows)
             if pred.epochs:
                 self.storage.save_model(symbol, pred.state(), int(pred.epochs[-1]))
+        for key, pred in self.time_predictors.items():
+            pred.resolved_log = []
+            if pred.epochs:
+                self.storage.save_model(self._model_key(key), pred.state(), int(pred.epochs[-1]))
 
     async def watch(self, symbol: str) -> None:
         """Passa a acompanhar (e prever) mais um ativo. Liga o motor em modo público se estiver parado."""
@@ -99,6 +104,22 @@ class Engine:
         if ws is None or ws.closed.is_set() or self.state != "coletando":
             raise ConnectionError("Motor sem conexão com a Deriv")
         return await ws.request(payload)
+
+    async def ensure_time_predictor(self, symbol: str, granularity: int, horizon: int) -> Predictor:
+        """Previsor por tempo: trabalha com fechamentos de velas e prevê `horizon` velas à frente."""
+        key = (symbol, granularity, horizon)
+        pred = self.time_predictors.get(key)
+        if pred is None:
+            pred = Predictor(symbol, horizon=horizon, window=12)
+            pred.load_state(self.storage.load_model(self._model_key(key)))
+            candles = self.storage.recent_candles(symbol, granularity, 5000)[:-1]  # a última ainda está aberta
+            await asyncio.to_thread(pred.warm_up, [(c["epoch"], c["close"]) for c in candles], 3000)
+            self.time_predictors[key] = pred
+        return pred
+
+    @staticmethod
+    def _model_key(key: tuple[str, int, int]) -> str:
+        return f"{key[0]}@{key[1]}s{key[2]}"
 
     def predictor(self, symbol: str) -> Predictor | None:
         return self.predictors.get(symbol)
@@ -212,6 +233,12 @@ class Engine:
             b = self._builders.setdefault((symbol, g), CandleBuilder(g))
             closed, current = b.add(epoch, quote)
             rows = [closed] if closed else []
+            if closed:
+                for key, tp in self.time_predictors.items():
+                    if key[0] == symbol and key[1] == g:
+                        p = tp.on_tick(closed.epoch, closed.close)
+                        if p is not None:
+                            self.trader.on_prediction(symbol, p, key)
             rows.append(current)
             self.storage.upsert_candles(symbol, g, ((c.epoch, c.open, c.high, c.low, c.close) for c in rows))
 

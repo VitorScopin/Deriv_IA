@@ -30,6 +30,12 @@ No card **Robô automático** você escolhe o perfil, o valor base, a meta de lu
 | Moderado | 56% | 150 previsões | 10x base | 5 | fixo |
 | Agressivo | 53% | 50 previsões | 20x base | 8 | até 2x base com mais confiança |
 
+**Duração:** por ticks (horizonte da IA) ou por tempo: 1, 2, 3, 5, 10 ou 15 minutos. Por tempo, a IA usa um previsor separado sobre velas (1 min até 10 min; 5 min para 15 min), prevê o fechamento daqui a N velas e decide a cada vela fechada.
+
+**No gráfico real:** setas nas entradas do robô (SOBE/DESCE e valor), bolinha verde/vermelha na saída com o resultado, e linha tracejada no preço de entrada da operação em aberto.
+
+**Relatório da sessão:** resultado, acerto, retorno, maior queda, melhor/pior operação, desempenho por direção e a tabela de todas as operações (entrada, saída, preços, resultado e acumulado). Cada sessão encerrada fica salva (tabela `sessions`) e pode ser reaberta, baixada em CSV ou impressa/salva em PDF.
+
 Em todos, só compra se a probabilidade da IA for maior que o ponto de empate do payout oferecido. Modo real exige a trava liberada em Configurações, valor dentro do teto por ordem e confirmação digitando REAL. Cada operação do robô fica na tabela `trades` com `source='robo'`.
 
 ## Previsão da IA em tempo real

@@ -122,6 +122,7 @@ class TraderBody(BaseModel):
     stake: float = Field(gt=0)
     target: float = Field(gt=0)
     stop_loss: float = Field(default=0, ge=0)
+    duration: int = Field(default=0, ge=0, le=15)
 
 
 @app.get("/api/trader/status")
@@ -139,6 +140,24 @@ async def trader_start(body: TraderBody, request: Request):
     except (ValueError, RuntimeError, AuthError) as e:
         raise HTTPException(400, str(e)) from None
     return engine.trader.status()
+
+
+@app.get("/api/trader/sessions")
+async def trader_sessions(request: Request):
+    local_only(request)
+    return storage.list_sessions()
+
+
+@app.get("/api/trader/report")
+async def trader_report(request: Request, session_id: int | None = None):
+    """Relatório de uma sessão salva, ou da sessão atual (ao vivo) se não indicar id."""
+    local_only(request)
+    if session_id is None:
+        return engine.trader.last_report if not engine.trader.active and engine.trader.last_report else engine.trader.report()
+    rep = storage.get_session(session_id)
+    if rep is None:
+        raise HTTPException(404, "Sessão não encontrada")
+    return rep
 
 
 @app.post("/api/trader/stop")

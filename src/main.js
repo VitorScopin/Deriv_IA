@@ -71,23 +71,50 @@ function profileInfo(){const p=profiles.find(x=>x.id===$('botProfile').value);if
 function renderTrader(tr){
  if(!tr)return;if(!profiles.length&&tr.profiles){profiles=tr.profiles;profileInfo()}
  const s=tr.state;show('botState',STATES[s]||s);$('botState').dataset.s=s;
- $('botStart').hidden=tr.active;$('botStopBtn').hidden=!tr.active;for(const id of ['botProfile','botStake','botTarget','botStop','botMode'])$(id).disabled=tr.active;
- if(tr.active&&!botFormTouched){const c=tr.config;$('botProfile').value=c.profile;$('botStake').value=c.stake;$('botTarget').value=c.target;$('botStop').value=c.stop_loss;$('botMode').value=c.mode}
+ $('botStart').hidden=tr.active;$('botStopBtn').hidden=!tr.active;for(const id of ['botProfile','botStake','botTarget','botStop','botMode','botDuration'])$(id).disabled=tr.active;
+ if(tr.active&&!botFormTouched){const c=tr.config;$('botProfile').value=c.profile;$('botStake').value=c.stake;$('botTarget').value=c.target;$('botStop').value=c.stop_loss;$('botMode').value=c.mode;$('botDuration').value=String(c.duration||0)}
  show('botProfit',money(tr.profit)+' '+(tr.currency||''));$('botProfit').dataset.dir=tr.profit>0?'up':tr.profit<0?'down':'';
  show('botTrades',String(tr.trades));show('botWins',tr.trades?tr.wins+' ('+Math.round(tr.wins/tr.trades*100)+'%)':'—');
  const goal=tr.config?.target||0;show('botProgress',goal?Math.max(0,Math.round(tr.profit/goal*100))+'%':'—');$('botBar').style.width=Math.max(0,Math.min(100,goal?tr.profit/goal*100:0))+'%';
  const oc=tr.open_contract;show('botOpen',oc?'Em aberto: '+(oc.type==='CALL'?'SOBE':'DESCE')+' '+oc.stake+' (IA '+Math.round(oc.p*100)+'%)':(tr.reason||''));
+ real.setTrades(tr.config?.symbol===$('symbol').value?(tr.history||[]):[],tr.config?.symbol===$('symbol').value?tr.open_contract:null);
+ reportTick(tr);
  const ol=$('botLog');ol.replaceChildren(...[...(tr.log||[])].map(e=>{const li=document.createElement('li');const tm=document.createElement('time');tm.textContent=new Date(e.t*1000).toLocaleTimeString('pt-BR');li.append(tm,document.createTextNode(e.msg));return li}));
 }
 $('botProfile').onchange=()=>{botFormTouched=true;profileInfo()};$('botStake').oninput=()=>{botFormTouched=true;profileInfo()};
-$('botForm').onsubmit=run(async ev=>{ev?.preventDefault?.();const body={mode:$('botMode').value,symbol:$('symbol').value,profile:$('botProfile').value,stake:Number($('botStake').value),target:Number($('botTarget').value),stop_loss:Number($('botStop').value)||0};
+$('botForm').onsubmit=run(async ev=>{ev?.preventDefault?.();const body={mode:$('botMode').value,symbol:$('symbol').value,profile:$('botProfile').value,stake:Number($('botStake').value),target:Number($('botTarget').value),stop_loss:Number($('botStop').value)||0,duration:Number($('botDuration').value)};
  if(!body.symbol)throw Error('Conecte e escolha um ativo antes de iniciar o robô');
- const msg='Iniciar o robô na conta '+(body.mode==='real'?'REAL (dinheiro de verdade)':'DEMO')+'?\nAtivo: '+body.symbol+'\nPerfil: '+body.profile+'\nValor base: '+body.stake+'\nMeta: +'+body.target+'\nStop: '+(body.stop_loss||'automático')+'\n\nO robô compra sozinho até a meta ou o stop.';
+ const msg='Iniciar o robô na conta '+(body.mode==='real'?'REAL (dinheiro de verdade)':'DEMO')+'?\nAtivo: '+body.symbol+'\nPerfil: '+body.profile+'\nValor base: '+body.stake+'\nMeta: +'+body.target+'\nStop: '+(body.stop_loss||'automático')+'\nDuração: '+(body.duration?body.duration+' min':'ticks')+'\n\nO robô compra sozinho até a meta ou o stop.';
  if(!confirm(msg))return;
  if(body.mode==='real'&&prompt('Para confirmar o modo REAL, digite REAL')!=='REAL')return;
  botFormTouched=false;renderTrader(await api('/api/trader/start',{method:'POST',body:JSON.stringify(body)}));show('notice','Robô iniciado. Acompanhe o registro no painel.')});
 $('botStopBtn').onclick=run(async()=>{renderTrader(await api('/api/trader/stop',{method:'POST'}))});
 api('/api/trader/status').then(renderTrader).catch(()=>{});
+
+// ---------- relatório da sessão ----------
+let currentReport=null,lastReportKey='',lastReportId=null;
+const dt=e=>e?new Date(e*1000).toLocaleString('pt-BR'):'—';
+const hms=e=>e?new Date(e*1000).toLocaleTimeString('pt-BR'):'—';
+const dur=s=>{s=Math.max(0,Math.round(s||0));const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return (h?h+'h ':'')+m+'min '+(s%60)+'s'};
+async function loadSessions(select){try{const rows=await api('/api/trader/sessions');const sel=$('repSelect');const keep=select??sel.value;sel.replaceChildren(new Option('Sessão atual (ao vivo)',''),...rows.map(r=>new Option('#'+r.id+' · '+dt(r.started_at)+' · '+r.mode+' · '+money(r.profit),String(r.id))));sel.value=keep??'';await loadReport()}catch{}}
+async function loadReport(){const id=$('repSelect').value;try{renderReport(await api('/api/trader/report'+(id?'?session_id='+id:'')))}catch(e){show('repHead',e.message)}}
+function renderReport(r){currentReport=r;if(!r||!r.summary){show('repHead','Nenhuma sessão ainda.');return}
+ const s=r.summary,c=r.config,cur=r.currency||'';
+ const end={meta:'meta atingida',stop:'parou pelo stop',erro:'parou por erro',parado:'parado por você'}[r.end_state]||'em andamento';
+ show('repHead',(r.id?'Sessão #'+r.id+' · ':'Sessão atual · ')+dt(r.started_at)+' até '+dt(r.ended_at)+' ('+dur(r.duration_s)+') · conta '+(r.account||'—')+' ('+c.mode+') · '+c.symbol+' · perfil '+c.profile_label+' · base '+c.stake+' · meta +'+c.target+' · stop -'+c.stop_loss+' · '+c.duration_label+' · '+end+(r.end_reason?' ('+r.end_reason+')':''));
+ const tiles=[['RESULTADO',money(s.profit)+' '+cur,s.profit>0?'up':s.profit<0?'down':''],['OPERAÇÕES',String(s.trades)],['ACERTO',s.win_rate==null?'—':Math.round(s.win_rate*100)+'% ('+s.wins+'/'+s.trades+')'],['RETORNO',s.roi==null?'—':(s.roi*100).toFixed(1)+'%'],['MAIOR QUEDA','-'+Number(s.max_drawdown||0).toFixed(2)],['CONFIANÇA MÉDIA',s.avg_confidence==null?'—':Math.round(s.avg_confidence*100)+'%'],['MELHOR',s.best==null?'—':money(s.best)],['PIOR',s.worst==null?'—':money(s.worst)],['TOTAL APOSTADO',Number(s.staked||0).toFixed(2)],['SOBE',s.by_direction.SOBE.wins+'/'+s.by_direction.SOBE.trades+' · '+money(s.by_direction.SOBE.profit)],['DESCE',s.by_direction.DESCE.wins+'/'+s.by_direction.DESCE.trades+' · '+money(s.by_direction.DESCE.profit)],['META',s.target_reached?'Atingida':'Não atingida',s.target_reached?'up':'']];
+ $('repTiles').replaceChildren(...tiles.map(([k,v,d])=>{const e=document.createElement('div');const a=document.createElement('span');a.textContent=k;const b=document.createElement('strong');b.textContent=v;if(d)b.dataset.dir=d;e.append(a,b);return e}));
+ let acc=0;$('repTable').tBodies[0].replaceChildren(...r.trades.map((x,i)=>{acc+=x.profit;const tr=document.createElement('tr');const cells=[i+1,hms(x.entry_epoch||x.buy_time),x.direction==='CALL'?'▲ SOBE':'▼ DESCE',x.duration,Number(x.stake).toFixed(2),Math.round(x.p*100)+'%',x.entry_spot??'—',hms(x.exit_epoch),x.exit_spot??'—',money(x.profit),money(acc)];cells.forEach((v,j)=>{const td=document.createElement('td');td.textContent=v;if(j===9||j===10)td.className=(j===9?x.profit:acc)>0?'up':'down';if(j===2)td.className=x.direction==='CALL'?'up':'down';tr.append(td)});return tr}));
+}
+function reportTick(tr){
+ if(tr.report_id&&tr.report_id!==lastReportId){const first=lastReportId===null;lastReportId=tr.report_id;loadSessions(first?undefined:String(tr.report_id));if(!first)show('notice','Sessão encerrada: '+(tr.reason||'')+'. Veja o relatório.');return}
+ if(lastReportId===null)lastReportId=tr.report_id||0;
+ const key=JSON.stringify([tr.trades,tr.profit,tr.state]);if($('repSelect').value===''&&key!==lastReportKey){lastReportKey=key;loadReport()}
+}
+$('repSelect').onchange=()=>loadReport();
+$('repCsv').onclick=()=>{const r=currentReport;if(!r?.trades)return;const head=['n','entrada','direcao','duracao','valor','prob_ia','preco_entrada','saida','preco_saida','resultado'];const rows=r.trades.map((x,i)=>[i+1,new Date((x.entry_epoch||x.buy_time)*1000).toISOString(),x.direction,x.duration,x.stake,x.p,x.entry_spot??'',x.exit_epoch?new Date(x.exit_epoch*1000).toISOString():'',x.exit_spot??'',x.profit]);const csv=[head,...rows].map(l=>l.join(';')).join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='relatorio-sessao'+(r.id?'-'+r.id:'')+'.csv';a.click();URL.revokeObjectURL(a.href)};
+$('repPrint').onclick=()=>window.print();
+loadSessions();
 
 // ---------- conexão ----------
 async function connect(){if(executing)throw Error('Aguarde a resposta da ordem');const g=++generation;client?.close();clearAccount();mode=$('mode').value;show('environment',mode==='public'?'Público':mode==='demo'?'Demonstrativo':'REAL');document.body.dataset.mode=mode;show('status','Conectando');let url='wss://api.derivws.com/trading/v1/options/ws/public';

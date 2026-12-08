@@ -28,6 +28,12 @@ class FakeEngine:
         self.sent = []
         self.pred = FakePredictor()
         self.n = 0
+        self.last_tick = {"R_100": {"epoch": 1000, "quote": 1234.5}}
+        self.time_predictors = {}
+
+    async def ensure_time_predictor(self, symbol, g, h):
+        self.time_predictors[(symbol, g, h)] = FakePredictor()
+        return self.time_predictors[(symbol, g, h)]
 
     def predictor(self, symbol):
         return self.pred
@@ -48,11 +54,13 @@ class FakeEngine:
             win = self.outcomes.pop(0)
             stake = 1.0
             return {"proposal_open_contract": {"is_sold": 1, "status": "won" if win else "lost",
-                                               "profit": 0.95 if win else -stake, "buy_price": stake}}
+                                               "profit": 0.95 if win else -stake, "buy_price": stake,
+                                               "entry_spot": 1234.5, "entry_tick_time": 1001,
+                                               "exit_tick": 1235.0 if win else 1234.0, "exit_tick_time": 1011}}
         return {}
 
 
-def run_trader(outcomes, cfg, p_up=0.8, rounds=20):
+def run_trader(outcomes, cfg, p_up=0.8, rounds=20, key=None):
     async def scenario():
         eng = FakeEngine(outcomes)
         t = Trader(eng)
@@ -62,7 +70,7 @@ def run_trader(outcomes, cfg, p_up=0.8, rounds=20):
             if t.session.state != "operando":
                 break
             t._last_trade = 0
-            t.on_prediction("R_100", {"p_up": p_up})
+            t.on_prediction("R_100", {"p_up": p_up}, key)
             for _ in range(40):
                 await asyncio.sleep(0.05)
                 if not t._busy:
@@ -109,3 +117,22 @@ def test_real_mode_blocked_by_default():
     t = Trader(FakeEngine([]))
     with pytest.raises(ValueError):
         t.validate(TraderConfig(mode="real", stake=1, target=5))
+
+
+def test_time_duration_trades_in_minutes_and_report():
+    key = ("R_100", 60, 5)
+    t, eng = run_trader([True, False, True, True], TraderConfig(profile="moderado", stake=1, target=1.8, stop_loss=10, duration=5), key=key)
+    props = [p for p in eng.sent if "proposal" in p and "amount" in p]
+    assert props and all(p["duration"] == 5 and p["duration_unit"] == "m" for p in props)
+    assert t.session.state == "meta"
+    rep = t.last_report
+    assert rep and rep["id"] and rep["summary"]["trades"] == 4 and rep["summary"]["wins"] == 3
+    assert rep["summary"]["max_drawdown"] == 1.0 and rep["config"]["duration_label"] == "5 min"
+    tr = rep["trades"][0]
+    assert tr["entry_epoch"] == 1001 and tr["exit_epoch"] == 1011 and tr["exit_spot"] == 1235.0
+    assert eng.storage.get_session(rep["id"])["summary"]["profit"] == rep["summary"]["profit"]
+
+
+def test_tick_predictions_ignored_in_time_mode():
+    t, eng = run_trader([True] * 3, TraderConfig(profile="moderado", stake=1, target=2, duration=5), rounds=3, key=None)
+    assert t.session.trades == 0

@@ -16,14 +16,27 @@ export function realChart(el){
  const chart=base(el);
  const line=chart.addSeries(AreaSeries,{lineColor:C.real,topColor:'rgba(79,209,197,.28)',bottomColor:'rgba(79,209,197,0)',lineWidth:2,priceLineColor:C.real});
  const candles=chart.addSeries(CandlestickSeries,{upColor:C.up,downColor:C.down,borderVisible:false,wickUpColor:C.up,wickDownColor:C.down,visible:false});
- let last=0,lastCandle=0;
+ let last=0,lastCandle=0,times=[],ctimes=[],entryLines=[];
+ const lineMarks=createSeriesMarkers(line,[]),candleMarks=createSeriesMarkers(candles,[]);
+ const snap=(arr,t)=>{if(!arr.length||t==null)return null;let lo=0,hi=arr.length-1;if(t<=arr[0])return arr[0];if(t>=arr[hi])return arr[hi];while(hi-lo>1){const m=(lo+hi)>>1;arr[m]<=t?lo=m:hi=m}return t-arr[lo]<=arr[hi]-t?arr[lo]:arr[hi]};
+ let trades=[],open=null;
+ function drawTrades(){
+  for(const [s,l] of entryLines)s.removePriceLine(l);entryLines=[];
+  const build=(arr,g)=>{const m=[];const f=t=>g?Math.floor(t/g)*g:t;
+   for(const x of trades){if(x.entry_epoch==null)continue;const up=x.direction==='CALL';const te=snap(arr,f(x.entry_epoch));if(te!=null)m.push({time:te,position:up?'belowBar':'aboveBar',shape:up?'arrowUp':'arrowDown',color:up?'#60a5fa':'#c084fc',text:(up?'SOBE ':'DESCE ')+x.stake});
+    if(x.profit!=null&&x.exit_epoch!=null){const tx=snap(arr,f(x.exit_epoch));if(tx!=null)m.push({time:tx,position:'inBar',shape:'circle',color:x.profit>0?C.up:C.down,text:(x.profit>0?'+':'')+Number(x.profit).toFixed(2)})}}
+   return m.sort((a,b)=>a.time-b.time)};
+  lineMarks.setMarkers(build(times,0));candleMarks.setMarkers(build(ctimes,60));
+  if(open?.entry_spot!=null)for(const s of [line,candles]){const up=open.type==='CALL';entryLines.push([s,s.createPriceLine({price:Number(open.entry_spot),color:up?'#60a5fa':'#c084fc',lineWidth:2,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:'Robô '+(up?'SOBE':'DESCE')+' em aberto'})])}
+ }
  return {
+  setTrades(list,openContract){const key=JSON.stringify([list.map(x=>[x.contract_id,x.profit]),openContract?.contract_id]);if(key===this._k)return;this._k=key;trades=list||[];open=openContract;drawTrades()},
   view(v){line.applyOptions({visible:v==='ticks'});candles.applyOptions({visible:v==='candles'});chart.timeScale().fitContent()},
-  setTicks(times,prices){const d=clean(times.map((t,i)=>({time:Number(t),value:Number(prices[i])})));line.setData(d);last=d.at(-1)?.time||0;chart.timeScale().fitContent()},
-  tick(t,p){t=Number(t);if(t<last)return;last=t;line.update({time:t,value:Number(p)})},
-  setCandles(rows){const d=clean(rows.map(c=>({time:Number(c.epoch),open:+c.open,high:+c.high,low:+c.low,close:+c.close})));candles.setData(d);lastCandle=d.at(-1)?.time||0},
-  candle(c){const t=Number(c.open_time??c.epoch);if(t<lastCandle)return;lastCandle=t;candles.update({time:t,open:+c.open,high:+c.high,low:+c.low,close:+c.close})},
-  clear(){line.setData([]);candles.setData([]);last=lastCandle=0}
+  setTicks(ts,prices){const d=clean(ts.map((t,i)=>({time:Number(t),value:Number(prices[i])})));line.setData(d);times=d.map(x=>x.time);last=d.at(-1)?.time||0;drawTrades();chart.timeScale().fitContent()},
+  tick(t,p){t=Number(t);if(t<last)return;if(t>last)times.push(t);last=t;line.update({time:t,value:Number(p)})},
+  setCandles(rows){const d=clean(rows.map(c=>({time:Number(c.epoch),open:+c.open,high:+c.high,low:+c.low,close:+c.close})));candles.setData(d);ctimes=d.map(x=>x.time);lastCandle=d.at(-1)?.time||0;drawTrades()},
+  candle(c){const t=Number(c.open_time??c.epoch);if(t<lastCandle)return;if(t>lastCandle)ctimes.push(t);lastCandle=t;candles.update({time:t,open:+c.open,high:+c.high,low:+c.low,close:+c.close})},
+  clear(){line.setData([]);candles.setData([]);last=lastCandle=0;times=[];ctimes=[];this._k=null;lineMarks.setMarkers([]);candleMarks.setMarkers([])}
  };
 }
 
