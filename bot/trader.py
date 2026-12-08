@@ -38,6 +38,7 @@ class Profile:
     max_stake_mult: float  # valor pode crescer até isto x base quando a confiança é alta
     min_meta: float = 0.0  # chance mínima, pela meta-rotulagem, de o conjunto acertar (0 = não exige)
     skip_ood: bool = False  # não opera quando o mercado está fora do padrão do treino (índice de dissimilaridade)
+    require_proof: bool = False  # só opera se o backtest com o histórico salvo comprovar vantagem
     drift_wait: int = 0  # previsões conferidas de espera depois que o detector acusa mudança de comportamento
 
 
@@ -48,10 +49,10 @@ PROFILES = {
                 "Só entra nos 5% de sinais mais fortes, e só se a chance prevista e o acerto já comprovado da IA "
                 "superarem o ponto de empate do payout, a meta-rotulagem confirmar e o mercado estiver dentro do padrão. "
                 "Pode ficar muito tempo sem operar.",
-                0.95, True, 0.0, 300, 0.0, 5, 3, 20, 1.0, 0.55, True, 100),
+                0.95, True, 0.0, 300, 0.0, 5, 3, 20, 1.0, 0.55, True, True, 100),
         Profile("moderado", "Moderado", "Entra nos 15% de sinais mais fortes da IA, quando a meta-rotulagem não desaconselha "
                 "e o mercado está dentro do padrão.",
-                0.85, False, 0.0, 150, 0.0, 10, 5, 8, 1.0, 0.5, True, 40),
+                0.85, False, 0.0, 150, 0.0, 10, 5, 8, 1.0, 0.5, True, True, 40),
         Profile("agressivo", "Agressivo", "Entra nos 35% de sinais mais fortes e aumenta o valor (até 2x) nos mais fortes. Opera bastante, mais risco.",
                 0.65, False, 0.0, 50, 0.0, 20, 8, 3, 2.0),
     )
@@ -101,6 +102,10 @@ class Trader:
         self._pred_key: tuple | None = None  # None = previsor de ticks
         self._strengths: deque = deque(maxlen=400)  # força dos sinais recentes (|p - 50%|)
         self.signal: dict = {}
+        self.enforce_proof = True
+        self.proof: dict | None = None  # resultado da última prova de vantagem
+        self._proof_task: asyncio.Task | None = None
+        self._payout_ratio = 0.95  # lucro líquido por 1 apostado, da última cotação
         self.last_report: dict | None = None
 
     # ---- controle ----
@@ -140,6 +145,7 @@ class Trader:
         self._pred_key = None
         self._strengths.clear()
         self.signal = {}
+        self.proof = None
         self._note(f"Iniciando no perfil {PROFILES[cfg.profile].label}: base {cfg.stake:g}, meta +{cfg.target:g}, "
                    f"stop -{cfg.stop_loss:g}, operações de {self.duration_label()}")
         eng = self.engine
@@ -168,6 +174,8 @@ class Trader:
             self._save_report()
         if self._task and self._task is not asyncio.current_task():
             self._task.cancel()
+        if self._proof_task and self._proof_task is not asyncio.current_task():
+            self._proof_task.cancel()
 
     def status(self) -> dict[str, Any]:
         s = self.session
@@ -178,6 +186,7 @@ class Trader:
             "config": asdict(self.config),
             "profiles": [asdict(p) for p in PROFILES.values()],
             "currency": self._currency,
+            "proof": self.proof,
             "history": s.history[-200:],
             "durations": list(DURATIONS),
             "report_id": (self.last_report or {}).get("id"),
@@ -256,8 +265,37 @@ class Trader:
                     return await self.stop(f"Não consegui ler o saldo: {e}", "erro")
                 self.session.state = "operando"
                 self._note(f"Conectado na conta {eng.account} ({self._currency}). Aguardando sinal.")
+                if PROFILES[self.config.profile].require_proof:
+                    self._proof_task = asyncio.create_task(self._proof_loop())
                 return
         await self.stop("A conexão demorou demais para ficar pronta", "erro")
+
+    PROOF_EVERY = 1800  # segundos entre provas de vantagem
+
+    async def _proof_loop(self) -> None:
+        """Roda o backtest com o histórico salvo ao iniciar e a cada 30 min. Sem vantagem comprovada
+        fora da amostra, os perfis Conservador e Moderado não operam."""
+        from .backtest import load_rows, proof, run_backtest
+        eng, cfg = self.engine, self.config
+        while self.active:
+            try:
+                rows, kw = load_rows(eng.storage, cfg.symbol, cfg.duration, eng.time_key, eng.settings.horizon)
+                if len(rows) < 600:
+                    self.proof = {"ok": False, "pending": True, "points": len(rows),
+                                  "reason": f"Histórico curto para provar vantagem ({len(rows)}/600 pontos)"}
+                else:
+                    res = await asyncio.to_thread(run_backtest, rows, symbol=cfg.symbol, profile=cfg.profile,
+                                                  payout=self._payout_ratio, **kw)
+                    self.proof = proof(res)
+                    pv = self.proof["p_value"]
+                    self._note(("Vantagem comprovada no backtest" if self.proof["ok"] else "Backtest sem vantagem comprovada")
+                               + f": {res['trades']} operações, lucro {res['profit']:+.2f}, chance de sorte "
+                               + ("—" if pv is None else f"{pv:.0%}") + f", {self.proof['folds_positive'] or 0}/4 blocos positivos")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.proof = {"ok": False, "reason": f"Falha no backtest: {e}"}
+            await asyncio.sleep(120 if (self.proof or {}).get("pending") else self.PROOF_EVERY)
 
     def _predictor(self):
         if self._pred_key:
@@ -306,6 +344,18 @@ class Trader:
         if strength <= 0 or strength < need:
             sig["reason"] = f"Sinal {p:.1%} ainda fraco: precisa de {0.5 + need:.1%} ou mais"
             return None
+        if prof.require_proof and self.enforce_proof and not (self.proof or {}).get("ok"):
+            pf = self.proof
+            if pf is None:
+                sig["reason"] = "Rodando o backtest para provar vantagem antes de operar"
+            elif pf.get("reason"):
+                sig["reason"] = pf["reason"]
+            else:
+                pv = pf.get("p_value")
+                sig["reason"] = ("Sem vantagem comprovada no backtest (chance de sorte "
+                                 + ("—" if pv is None else f"{pv:.0%}") + f", {pf.get('folds_positive') or 0}/4 blocos). "
+                                 "Procure outro ativo ou prazo na busca de vantagem")
+            return None
         sd = pred.get("since_drift")
         if prof.drift_wait and sd is not None and sd < prof.drift_wait:
             sig["reason"] = f"O comportamento do mercado mudou há pouco: reaprendendo ({sd}/{prof.drift_wait})"
@@ -346,6 +396,7 @@ class Trader:
             if ask <= 0 or payout <= 0:
                 return
             breakeven = ask / payout
+            self._payout_ratio = max(0.1, payout / ask - 1)
             if prof.require_edge:
                 ens = predictor.scores["conjunto"]
                 if ens.hits / max(ens.total, 1) < breakeven:

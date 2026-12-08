@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 import asyncio
 import math
+import time
 import os
 import re
 
@@ -190,18 +191,67 @@ async def backtest(body: BacktestIn, request: Request):
         raise HTTPException(400, "Perfil ou prazo inválido")
     if not 0.1 <= body.payout <= 2.0 or body.stake <= 0:
         raise HTTPException(400, "Payout ou valor inválido")
-    if body.duration:
-        _, g, horizon = engine.time_key(body.symbol, body.duration)
-        rows = [(c["epoch"], c["close"], (c["open"], c["high"], c["low"]))
-                for c in storage.recent_candles(body.symbol, g, 2000)[:-1]]
-        kw = {"horizon": horizon, "bars_mode": True, "window": 12, "warm": 150}
-    else:
-        rows = [(r["epoch"], r["quote"]) for r in storage.recent_ticks(body.symbol, 3000)]
-        kw = {"horizon": settings.horizon, "bars_mode": False, "warm": 300}
+    from bot.backtest import load_rows
+
+    rows, kw = load_rows(storage, body.symbol, body.duration, engine.time_key, settings.horizon)
     if len(rows) < 600:
         raise HTTPException(400, f"Histórico curto ({len(rows)} pontos). Deixe o robô coletando mais um pouco.")
     return await asyncio.to_thread(run_backtest, rows, symbol=body.symbol, profile=body.profile,
                                    stake=body.stake, payout=body.payout, **kw)
+
+
+class ScanIn(BaseModel):
+    profile: str = "moderado"
+    payout: float = 0.95
+
+
+SCAN: dict = {"running": False, "results": [], "done": 0, "total": 0}
+
+
+@app.post("/api/scan")
+async def scan_start(body: ScanIn, request: Request):
+    """Procura onde há vantagem comprovada: backtest em cada ativo com histórico e em vários prazos."""
+    local_only(request)
+    from bot.trader import PROFILES
+
+    if body.profile not in PROFILES or not 0.1 <= body.payout <= 2.0:
+        raise HTTPException(400, "Perfil ou payout inválido")
+    if SCAN["running"]:
+        raise HTTPException(409, "A busca já está rodando")
+    symbols = list(dict.fromkeys([*engine.symbols, *storage.symbols()]))
+    combos = [(s, d) for s in symbols for d in (0, 1, 5)]
+    SCAN.update(running=True, results=[], done=0, total=len(combos), profile=body.profile, payout=body.payout,
+                started_at=int(time.time()))
+    asyncio.create_task(_scan(combos, body.profile, body.payout))
+    return SCAN
+
+
+async def _scan(combos, profile, payout):
+    from bot.backtest import load_rows, proof, run_backtest
+
+    try:
+        tested = []
+        for symbol, duration in combos:
+            rows, kw = load_rows(storage, symbol, duration, engine.time_key, settings.horizon)
+            if len(rows) >= 600:
+                res = await asyncio.to_thread(run_backtest, rows, symbol=symbol, profile=profile, payout=payout, **kw)
+                tested.append((symbol, duration, res))
+            else:
+                SCAN["results"].append({"symbol": symbol, "duration": duration, "skipped": f"histórico curto ({len(rows)} pontos)"})
+            SCAN["done"] += 1
+        n = max(1, len(tested))  # correção por testar várias combinações (Bonferroni)
+        for symbol, duration, res in tested:
+            SCAN["results"].append({"symbol": symbol, "duration": duration, "trades": res["trades"],
+                                    "profit": res["profit"], "win_rate": res["win_rate"], "proof": proof(res, n)})
+        SCAN["results"].sort(key=lambda r: (not (r.get("proof") or {}).get("ok"), "proof" not in r, -(r.get("profit") or 0)))
+    finally:
+        SCAN["running"] = False
+
+
+@app.get("/api/scan")
+async def scan_status(request: Request):
+    local_only(request)
+    return SCAN
 
 
 @app.post("/api/trader/stop")

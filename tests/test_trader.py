@@ -71,6 +71,7 @@ def run_trader(outcomes, cfg, p_up=0.8, rounds=20, key=None, hits=600):
         eng = FakeEngine(outcomes)
         eng.pred = FakePredictor(hits=hits)
         t = Trader(eng)
+        t.enforce_proof = False  # a prova por backtest tem teste próprio
         await t.start(cfg)
         await asyncio.sleep(0.6)  # _wait_ready
         for _ in range(rounds):
@@ -159,3 +160,28 @@ def test_time_duration_trades_in_minutes_and_report():
 def test_tick_predictions_ignored_in_time_mode():
     t, eng = run_trader([True] * 3, TraderConfig(profile="moderado", stake=1, target=2, duration=5), rounds=3, key=None)
     assert t.session.trades == 0
+
+
+def test_proof_gate_blocks_until_backtest_proves_edge():
+    t = Trader(FakeEngine([]))
+    t.config = TraderConfig(profile="moderado")
+    t._strengths.extend([0.01] * 100)
+    sc = {"conjunto": FakePredictor(hits=600).scores["conjunto"]}
+    assert t.decide({"p_up": 0.8}, sc) is None and "backtest" in t.signal["reason"]
+    t.proof = {"ok": False, "p_value": 0.4, "folds_positive": 2}
+    assert t.decide({"p_up": 0.8}, sc) is None and "Sem vantagem" in t.signal["reason"]
+    t.proof = {"ok": True}
+    assert t.decide({"p_up": 0.8}, sc) is not None
+    t.config = TraderConfig(profile="agressivo")
+    t.proof = None
+    assert t.decide({"p_up": 0.8}, sc) is not None
+
+
+def test_proof_rules():
+    from bot.backtest import proof
+    good = {"trades": 200, "profit": 20.0, "win_rate": 0.6,
+            "risk": {"p_value": 0.001, "folds_positive": 4}}
+    assert proof(good)["ok"]
+    assert not proof(good, tests=100)["ok"]  # correção por testar muitas combinações
+    assert not proof({**good, "risk": {"p_value": 0.001, "folds_positive": 2}})["ok"]
+    assert not proof({**good, "trades": 10})["ok"]

@@ -75,6 +75,9 @@ Ideias estudadas em projetos abertos de IA para trading e reescritas do zero aqu
 - **Chance de ser sorte e validação em blocos**, ideia de [eslazarev/purged-cross-validation](https://github.com/eslazarev/purged-cross-validation) (MIT) e de Bailey & López de Prado: teste binomial contra o empate do payout e resultado separado em 4 blocos de tempo.
 - **Teste de aleatoriedade dos dígitos** (qui-quadrado) na aba Dígitos, útil para os contratos de dígitos do [binary-com/binary-bot](https://github.com/binary-com/binary-bot) (MIT).
 
+- **Prova de vantagem antes de operar:** os perfis Conservador e Moderado rodam o backtest com o histórico salvo ao iniciar e a cada 30 min, e só operam se houver lucro, chance de sorte abaixo de 5% e lucro em 3 de 4 blocos de tempo. O Agressivo opera sem essa prova.
+- **Busca de vantagem** (aba Relatório): testa cada ativo salvo por ticks, 1 min e 5 min, com a chance de sorte corrigida pelo número de testes (Bonferroni), e mostra só o que passa na prova.
+
 Aviso honesto: índices sintéticos da Deriv são gerados aleatoriamente, e estudos como o [dukepsk-lab/OPX](https://github.com/dukepsk-lab/OPX) concluem que IA não vence opções binárias de 1 minuto. Esses recursos servem para o robô **evitar** entradas ruins, não para garantir lucro. Use a conta demo.
 
 ## Motor do robô (etapa 1)

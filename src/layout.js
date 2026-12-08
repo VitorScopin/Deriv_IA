@@ -94,6 +94,8 @@ export const layout=`
     <div id="repTiles" class="tiles"></div>
     <div class="backtest"><div class="pane-tools"><strong class="bt-title">Backtest</strong><span class="hint">Repassa o histórico salvo pela IA com o perfil e o prazo escolhidos no robô.</span><label class="hint">Payout <input id="btPayout" type="number" min="10" max="200" step="1" value="95" class="sm-num">%</label><button id="btRun" class="btn ghost sm">Rodar backtest</button></div>
      <p id="btHead" class="hint"></p><div id="btTiles" class="tiles"></div><svg id="btCurve" class="bt-curve" viewBox="0 0 600 90" preserveAspectRatio="none"></svg></div>
+    <div class="backtest"><div class="pane-tools"><strong class="bt-title">Busca de vantagem</strong><span class="hint">Roda o backtest em cada ativo salvo, por ticks, 1 min e 5 min, e mostra só o que passa na prova: lucro, chance de sorte abaixo de 5% (corrigida pelo número de testes) e lucro em 3 de 4 blocos de tempo.</span><button id="scanRun" class="btn ghost sm">Procurar vantagem</button></div>
+     <p id="scanHead" class="hint"></p><div class="table-wrap"><table id="scanTable" hidden><thead><tr><th>Ativo</th><th>Prazo</th><th class="r">Operações</th><th class="r">Acerto</th><th class="r">Lucro</th><th class="r">Chance de sorte</th><th class="r">Blocos +</th><th>Prova</th><th></th></tr></thead><tbody></tbody></table></div></div>
     <div class="table-wrap"><table id="repTable"><thead><tr><th>#</th><th>Entrada</th><th>Direção</th><th>Duração</th><th class="r">Valor</th><th class="r">IA</th><th class="r">Preço entrada</th><th>Saída</th><th class="r">Preço saída</th><th class="r">Resultado</th><th class="r">Acumulado</th></tr></thead><tbody></tbody></table></div>
    </div>
 

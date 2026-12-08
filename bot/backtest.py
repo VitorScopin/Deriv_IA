@@ -23,6 +23,7 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
     started = time.time()
     pred = Predictor(symbol, horizon=horizon, window=window, bars_mode=bars_mode)
     trader = Trader(SimpleNamespace())
+    trader.enforce_proof = False  # o próprio backtest é a prova
     trader.config = TraderConfig(symbol=symbol, profile=profile, stake=stake)
     prof = PROFILES[profile]
     breakeven = 1 / (1 + payout)
@@ -96,3 +97,34 @@ def _equity(trades: list[dict], max_points: int = 300) -> list[dict]:
         step = len(out) / max_points
         out = [out[int(i * step)] for i in range(max_points)] + [out[-1]]
     return out
+
+
+def load_rows(storage, symbol: str, duration: int, time_key, tick_horizon: int) -> tuple[list[tuple], dict]:
+    """Histórico salvo para o backtest e os parâmetros da IA, do mesmo jeito que o robô opera."""
+    if duration:
+        _, g, horizon = time_key(symbol, duration)
+        rows = [(c["epoch"], c["close"], (c["open"], c["high"], c["low"]))
+                for c in storage.recent_candles(symbol, g, 2000)[:-1]]
+        return rows, {"horizon": horizon, "bars_mode": True, "window": 12, "warm": 150}
+    rows = [(r["epoch"], r["quote"]) for r in storage.recent_ticks(symbol, 3000)]
+    return rows, {"horizon": tick_horizon, "bars_mode": False, "warm": 300}
+
+
+MIN_PROOF_TRADES = 30
+
+
+def proof(result: dict, tests: int = 1) -> dict:
+    """Vantagem comprovada? Exige operações suficientes, lucro, chance de sorte abaixo de 5%
+    (corrigida pelo número de combinações testadas, Bonferroni) e lucro em 3 de 4 blocos de tempo."""
+    r = result.get("risk") or {}
+    pv = r.get("p_value")
+    adj = None if pv is None else min(1.0, pv * max(1, tests))
+    checks = {
+        "operacoes": result.get("trades", 0) >= MIN_PROOF_TRADES,
+        "lucro": result.get("profit", 0) > 0,
+        "sorte": adj is not None and adj < 0.05,
+        "blocos": (r.get("folds_positive") or 0) >= 3,
+    }
+    return {"ok": all(checks.values()), "checks": checks, "p_value": pv, "p_adjusted": adj,
+            "trades": result.get("trades", 0), "profit": result.get("profit"), "win_rate": result.get("win_rate"),
+            "folds_positive": r.get("folds_positive"), "checked_at": int(time.time())}

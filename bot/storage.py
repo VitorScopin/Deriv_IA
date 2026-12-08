@@ -127,6 +127,11 @@ class Storage:
             ).fetchall()
         return [dict(r) for r in reversed(rows)]
 
+    def symbols(self) -> list[str]:
+        with self._lock:
+            rows = self._db.execute("SELECT DISTINCT symbol FROM ticks").fetchall()
+        return [r[0] for r in rows]
+
     def recent_candles(self, symbol: str, granularity: int = 60, limit: int = 500) -> list[dict]:
         with self._lock:
             rows = self._db.execute(

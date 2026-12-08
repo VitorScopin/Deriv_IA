@@ -42,6 +42,7 @@ def test_digit_test_flags_bias():
 def test_trader_waits_after_drift():
     t = Trader(type("E", (), {})())
     t.config.profile = "moderado"
+    t.proof = {"ok": True}
     t._strengths.extend([0.01] * 100)
     sc = {"conjunto": type("S", (), {"total": 1000, "hits": 520})()}
     pred = {"p_up": 0.7, "since_drift": 5}
