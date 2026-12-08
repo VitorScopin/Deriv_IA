@@ -53,6 +53,8 @@ Métodos que votam (em `bot/predict/methods.py`), 20 no total:
 
 **Adaptado ao tempo da operação:** em ticks, os indicadores usam micro-velas de alguns ticks proporcionais ao prazo; por tempo (1 a 15 min), usam velas reais de 1 ou 5 min com máxima e mínima, e prazos mais longos alongam os períodos. Cada prazo tem seu próprio previsor, com pesos e aprendizado separados. O **regime de mercado** (expoente de Hurst + ADX) reforça os métodos de tendência quando o mercado tende e os de reversão quando está lateral. No painel, a previsão pode ser vista em Ticks, 1m, 5m ou 15m.
 
+**Como o gráfico vai estar no fim do prazo:** além de sobe/desce, a IA projeta o caminho do preço passo a passo até o fim do prazo escolhido (ticks, 1, 5 ou 15 min): linha do caminho mais provável, faixa provável de 50% e faixa ampla de 80%, e três cenários tirados dos trechos mais parecidos do histórico. O ponto final segue a probabilidade do conjunto e o formato vem dos trechos parecidos; a largura das faixas mistura a volatilidade recente com a dispersão desses trechos. Embaixo do gráfico aparecem o preço previsto no fim (com horário), as faixas, a máxima e a mínima esperadas no período e a precisão: quanto o erro do preço previsto é menor que o de simplesmente repetir o preço atual, e quantas vezes o resultado caiu dentro da faixa de 80%. A largura das faixas se recalibra sozinha para acertar perto de 80%.
+
 Cada previsão é conferida depois do prazo e gravada na tabela `predictions`; os pesos e o modelo ficam em `model_state` e continuam de onde pararam ao reiniciar. Também mostra a frequência dos dígitos (para contratos de dígitos). Em índices sintéticos, acerto perto de 50% é o esperado: a previsão é informativa, não garantia.
 
 ## Motor do robô (etapa 1)

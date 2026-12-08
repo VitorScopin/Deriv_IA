@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import indicators as ind
-from .patterns import pattern_forecast
+from .patterns import analogs
 
 # id: (nome, grupo, tipo) — tipo "trend" ganha força em mercado com tendência, "reversion" em mercado lateral
 METHODS: dict[str, tuple[str, str, str]] = {
@@ -71,8 +71,8 @@ def analyse(closes: np.ndarray, bars: Bars, horizon_bars: float, horizon: int, w
     scale = max(price * bar_sigma, 1e-12)
     out: dict[str, float] = {}
 
-    pat = pattern_forecast(r, window, horizon)
-    out["padroes"] = pat[0] if pat else 0.5
+    pat = analogs(r, window, horizon)
+    out["padroes"] = pat["p_up"] if pat else 0.5
 
     # Markov: estado = sinais dos 3 últimos movimentos; resultado = sinal do movimento no prazo
     s = np.sign(r[-3000:])
@@ -146,7 +146,8 @@ def analyse(closes: np.ndarray, bars: Bars, horizon_bars: float, horizon: int, w
     regime = "tendência" if strength > 0.25 else ("lateral" if strength < -0.25 else "indefinido")
     return {
         "probs": out, "features": features, "sigma": sigma,
-        "neighbors": pat[2] if pat else 0,
+        "neighbors": pat["k"] if pat else 0,
+        "analogs": pat,
         "context": {"regime": regime, "hurst": round(hu, 3), "adx": round(adx_v, 1), "strength": round(strength, 2),
                     "candles": names, "support": None if sup is None else float(sup),
                     "resistance": None if res is None else float(res)},

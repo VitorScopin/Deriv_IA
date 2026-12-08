@@ -43,27 +43,35 @@ export function realChart(el){
 export function predictionChart(el){
  const chart=base(el);
  const real=chart.addSeries(LineSeries,{color:C.real,lineWidth:2,priceLineVisible:false});
- const hi=chart.addSeries(LineSeries,{color:C.band,lineWidth:1,lineStyle:LineStyle.Dashed,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
- const lo=chart.addSeries(LineSeries,{color:C.band,lineWidth:1,lineStyle:LineStyle.Dashed,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
- const pred=chart.addSeries(LineSeries,{color:C.pred,lineWidth:3,lineStyle:LineStyle.Solid,priceLineVisible:false,title:'IA'});
+ const opt=(color,style,width=1)=>({color,lineWidth:width,lineStyle:style,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
+ const hi=chart.addSeries(LineSeries,opt('rgba(240,185,11,.35)',LineStyle.Dashed));
+ const lo=chart.addSeries(LineSeries,opt('rgba(240,185,11,.35)',LineStyle.Dashed));
+ const q75=chart.addSeries(LineSeries,opt('rgba(240,185,11,.7)',LineStyle.Dotted,2));
+ const q25=chart.addSeries(LineSeries,opt('rgba(240,185,11,.7)',LineStyle.Dotted,2));
+ const scen=[0,1,2].map(()=>chart.addSeries(LineSeries,opt('rgba(167,139,250,.45)',LineStyle.Solid)));
+ const pred=chart.addSeries(LineSeries,{color:C.pred,lineWidth:3,priceLineVisible:false,lastValueVisible:false});
  const markers=createSeriesMarkers(real,[]);
- let paused=false;el.addEventListener('pointerdown',()=>{paused=true});el.addEventListener('dblclick',()=>{paused=false});
+ let paused=false,targetLine=null;el.addEventListener('pointerdown',()=>{paused=true});el.addEventListener('dblclick',()=>{paused=false});
+ const all=[pred,hi,lo,q25,q75,...scen];
  return {
   update(s){
    const recent=clean((s.recent||[]).slice(-120).map(r=>({time:r.epoch,value:r.quote})));
    real.setData(recent);
    const lastPt=recent.at(-1);
+   if(targetLine){pred.removePriceLine(targetLine);targetLine=null}
    if(lastPt&&s.path?.length){
-    const p=clean([{time:lastPt.time,value:lastPt.value},...s.path.map(x=>({time:x.epoch,value:x.value}))]);
-    pred.setData(p);
-    hi.setData(clean([{time:lastPt.time,value:lastPt.value},...s.path.map(x=>({time:x.epoch,value:x.high}))]));
-    lo.setData(clean([{time:lastPt.time,value:lastPt.value},...s.path.map(x=>({time:x.epoch,value:x.low}))]));
-    pred.applyOptions({color:s.p_up>=.5?C.up:C.down});
-   }else{pred.setData([]);hi.setData([]);lo.setData([])}
+    const from=[{time:lastPt.time,value:lastPt.value}];
+    const line=k=>clean([...from,...s.path.map(x=>({time:x.epoch,value:x[k]}))]);
+    pred.setData(line('value'));hi.setData(line('high'));lo.setData(line('low'));q75.setData(line('q75'));q25.setData(line('q25'));
+    scen.forEach((ser,i)=>{const sc=s.scenarios?.[i];ser.setData(sc?clean([...from,...sc.map(x=>({time:x.epoch,value:x.value}))]):[])});
+    const up=s.target?s.target.median>=lastPt.value:s.p_up>=.5;
+    pred.applyOptions({color:up?C.up:C.down});
+    if(s.target)targetLine=pred.createPriceLine({price:s.target.median,color:up?C.up:C.down,lineWidth:1,lineStyle:LineStyle.SparseDotted,axisLabelVisible:true,title:'alvo'});
+   }else for(const x of all)x.setData([]);
    const first=recent[0]?.time||0;
    markers.setMarkers((s.results||[]).filter(r=>r.epoch>=first).slice(-30).map(r=>({time:r.epoch,position:r.p_up>=.5?'belowBar':'aboveBar',shape:r.p_up>=.5?'arrowUp':'arrowDown',color:r.hit?C.up:C.down,size:.6})));
-   if(recent.length&&!paused)chart.timeScale().fitContent();
+   if(recent.length&&!paused){const endT=s.path?.at(-1)?.epoch||lastPt.time;const span=Math.max(1,endT-lastPt.time);const back=recent[Math.max(0,recent.length-16)].time;const from=Math.min(back,lastPt.time-span*3);const fromPt=recent.find(r=>r.time>=from)?.time??recent[0].time;try{chart.timeScale().setVisibleRange({from:fromPt,to:endT})}catch{chart.timeScale().fitContent()}}
   },
-  reset(){paused=false;real.setData([]);pred.setData([]);hi.setData([]);lo.setData([]);markers.setMarkers([])}
+  reset(){paused=false;real.setData([]);for(const x of all)x.setData([]);markers.setMarkers([]);if(targetLine){pred.removePriceLine(targetLine);targetLine=null}}
  };
 }

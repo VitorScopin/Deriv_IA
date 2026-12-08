@@ -35,7 +35,14 @@ export const layout=`
   <section class="panel chart-panel">
    <div class="panel-head"><h2>Previsão da IA</h2><span id="predState" class="tag">Aguardando</span><div class="spacer"></div><div class="seg" id="predTf"><button data-d="0" class="on">Ticks</button><button data-d="1">1m</button><button data-d="5">5m</button><button data-d="15">15m</button></div></div>
    <div id="predChart" class="chart"></div>
-   <div class="legend"><span><i class="sw sw-real"></i>Preço</span><span><i class="sw sw-pred"></i>Caminho previsto</span><span><i class="sw sw-band"></i>Faixa 95%</span><span><i class="dot up"></i>Acertou</span><span><i class="dot down"></i>Errou</span></div>
+   <div class="target-strip">
+    <div><span id="tgtWhen">No fim do prazo</span><strong id="tgtPrice" class="num">—</strong><small id="tgtChg" class="num">—</small></div>
+    <div><span>Faixa provável 50%</span><strong id="tgt50" class="num">—</strong></div>
+    <div><span>Faixa ampla 80%</span><strong id="tgt80" class="num">—</strong></div>
+    <div><span>Máx. / mín. esperadas</span><strong id="tgtHL" class="num">—</strong></div>
+    <div><span>Precisão do preço</span><strong id="tgtSkill" class="num">—</strong><small id="tgtCov">—</small></div>
+   </div>
+   <div class="legend"><span><i class="sw sw-real"></i>Preço</span><span><i class="sw sw-pred"></i>Caminho mais provável</span><span><i class="sw sw-q50"></i>Faixa 50%</span><span><i class="sw sw-band"></i>Faixa 80%</span><span><i class="sw sw-entry"></i>Cenários parecidos do histórico</span><span><i class="dot up"></i>Acertou</span><span><i class="dot down"></i>Errou</span></div>
   </section>
 
   <aside class="side">

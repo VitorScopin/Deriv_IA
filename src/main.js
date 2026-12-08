@@ -52,6 +52,9 @@ async function pollPrediction(){
 function renderPrediction(s,dur=0){
  if(!s.ready){show('predState',s.engine==='coletando'||s.engine==='conectando'?'Aquecendo…':'Motor: '+(s.engine||'parado'));show('signal','—');show('signalInfo','Coletando histórico');return}
  forecast.update(s);
+ const tg=s.target,dp=s.price<10?5:s.price<1000?3:2,fx=v=>Number(v).toFixed(dp);
+ if(tg){show('tgtWhen','Preço previsto '+(dur?'em '+dur+' min':'em '+s.horizon+' ticks')+' · '+new Date(tg.epoch*1000).toLocaleTimeString('pt-BR'));show('tgtPrice',fx(tg.median));$('tgtPrice').dataset.dir=tg.change>=0?'up':'down';show('tgtChg',(tg.change>=0?'+':'')+(tg.change*100).toFixed(3)+'% vs agora');show('tgt50',fx(tg.q25)+' – '+fx(tg.q75));show('tgt80',fx(tg.low)+' – '+fx(tg.high));show('tgtHL',fx(tg.exp_high)+' / '+fx(tg.exp_low))}
+ const ps=s.price_stats||{};if(ps.n){show('tgtSkill',(ps.skill>=0?'+':'')+(ps.skill*100).toFixed(1)+'% vs parado');$('tgtSkill').dataset.dir=ps.skill>0?'up':'down';show('tgtCov','faixa 80% acertou '+Math.round(ps.coverage80*100)+'%')}
  const up=s.p_up>=.5;const span=dur?dur+' min':s.horizon+' ticks';
  show('predState',(up?'▲ SOBE ':'▼ DESCE ')+pct(up?s.p_up:1-s.p_up)+ ' em '+span);$('predState').dataset.dir=up?'up':'down';
  show('signal',s.direction+' '+pct(up?s.p_up:1-s.p_up));$('signal').dataset.dir=up?'up':'down';

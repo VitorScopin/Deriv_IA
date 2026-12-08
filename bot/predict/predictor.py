@@ -58,6 +58,9 @@ class Pending:
     ensemble: float
     features: list[float]
     epoch: int
+    median: float = 0.0
+    low: float = 0.0
+    high: float = 0.0
 
 
 @dataclass
@@ -92,10 +95,22 @@ class Predictor:
         self.lows = deque(self.lows, maxlen=self.max_ticks)
         self.context: dict = {}
         self.live: dict | None = None  # última previsão provisória (vela em formação)
+        self.band_scale: float = 1.0  # ajusta a largura das faixas para cobrirem ~80% dos resultados
+        self.price_err = deque(maxlen=500)  # (erro da previsão, erro de "ficar parado", dentro da faixa 80%)
 
     # ---- estado salvo no banco ----
     def state(self) -> dict:
-        return {"weights": self.weights, "coef": self.coef, "scores": {k: vars(v) for k, v in self.scores.items()}}
+        return {"weights": self.weights, "coef": self.coef, "scores": {k: vars(v) for k, v in self.scores.items()},
+                "band_scale": self.band_scale}
+
+    def price_stats(self) -> dict:
+        e = list(self.price_err)
+        if not e:
+            return {"n": 0}
+        mae = sum(a for a, _, _ in e) / len(e)
+        naive = sum(b for _, b, _ in e) / len(e)
+        return {"n": len(e), "mae": mae, "naive_mae": naive, "skill": (1 - mae / naive) if naive else None,
+                "coverage80": sum(1 for *_, c in e if c) / len(e)}
 
     def load_state(self, state: dict | None) -> None:
         if not state:
@@ -106,6 +121,10 @@ class Predictor:
             merged = {m: w.get(m, avg) for m in METHODS}
             s = sum(merged.values())
             self.weights = {m: v / s for m, v in merged.items()}
+        try:
+            self.band_scale = min(4.0, max(0.25, float(state.get("band_scale", 1.0))))
+        except (TypeError, ValueError):
+            pass
         c = state.get("coef") or []
         if len(c) == N_FEATURES + 1:
             self.coef = [float(v) for v in c]
@@ -124,7 +143,9 @@ class Predictor:
             self._resolve()
         pred = self._predict()
         if pred is not None:
-            self.pending.append(Pending(self.count, float(quote), pred["probs"], pred["p_up"], pred["features"], int(epoch)))
+            tg = pred["target"]
+            self.pending.append(Pending(self.count, float(quote), pred["probs"], pred["p_up"], pred["features"], int(epoch),
+                                        tg["median"], tg["low"], tg["high"]))
             self.last = pred
         return pred
 
@@ -184,19 +205,58 @@ class Predictor:
         pat = (None, None, a["neighbors"]) if a["neighbors"] else None
         total_w = sum(self.weights.values()) or 1.0
         p_up = _clip(sum(self.weights[m] * probs[m] for m in METHODS) / total_w, 0.01, 0.99)
-        # caminho previsto: deriva coerente com a probabilidade, faixa de 95% pela volatilidade
         price = float(x[-1])
-        drift = sigma * math.sqrt(self.horizon) * NORMAL.inv_cdf(p_up)
-        step = self._tick_interval()
-        path = []
-        for i in range(1, self.horizon + 1):
-            mu = drift * i / self.horizon
-            band = 1.96 * sigma * math.sqrt(i)
-            path.append({"epoch": int(self.epochs[-1] + round(step * i)), "value": price * math.exp(mu),
-                         "low": price * math.exp(mu - band), "high": price * math.exp(mu + band)})
+        fc = self._forecast_path(price, p_up, sigma, a.get("analogs"))
         return {"symbol": self.symbol, "epoch": int(self.epochs[-1]), "price": price, "horizon": self.horizon,
-                "p_up": p_up, "probs": probs, "features": f, "sigma": sigma, "path": path,
+                "p_up": p_up, "probs": probs, "features": f, "sigma": sigma, **fc,
                 "neighbors": pat[2] if pat else 0}
+
+    def _forecast_path(self, price: float, p_up: float, sigma: float, an: dict | None) -> dict:
+        """Como o gráfico deve estar em cada passo até o fim do prazo.
+
+        Centro: mistura a deriva coerente com a probabilidade do conjunto e o caminho médio dos
+        trechos parecidos do histórico. Faixas: mistura a volatilidade recente com a dispersão
+        real desses trechos, com largura calibrada pelo acerto das faixas anteriores."""
+        H = self.horizon
+        drift_total = sigma * math.sqrt(H) * NORMAL.inv_cdf(p_up)
+        steps = np.arange(1, H + 1, dtype=float)
+        center = drift_total * steps / H
+        spread = sigma * np.sqrt(steps)
+        scenarios = []
+        if an is not None and an["paths"].shape[1] == H:
+            w = an["weights"]
+            paths = an["paths"]
+            amean = (paths * w[:, None]).sum(axis=0)
+            astd = np.sqrt(((paths - amean) ** 2 * w[:, None]).sum(axis=0))
+            # mantém o ponto final coerente com a probabilidade do conjunto e usa o formato do caminho dos trechos parecidos
+            center = center + 0.7 * (amean - amean[-1] * steps / H)
+            spread = np.sqrt(0.5 * spread ** 2 + 0.5 * astd ** 2)
+            # 3 cenários: os trechos mais parecidos, alinhados ao centro previsto no fim
+            for j in an["order"][:3]:
+                pth = paths[j] + (center[-1] - paths[j][-1]) * 0.5 * steps / H
+                scenarios.append([float(price * math.exp(v)) for v in pth])
+            hi_rel = float((np.maximum.accumulate(paths, axis=1)[:, -1] * w).sum())
+            lo_rel = float((np.minimum.accumulate(paths, axis=1)[:, -1] * w).sum())
+        else:
+            hi_rel = float(center[-1] + 0.8 * spread[-1])
+            lo_rel = float(center[-1] - 0.8 * spread[-1])
+        spread = spread * self.band_scale
+        z80, z50 = 1.2816, 0.6745
+        step = self._tick_interval()
+        last_epoch = int(self.epochs[-1])
+        path = []
+        for i in range(H):
+            c, s = float(center[i]), float(spread[i])
+            path.append({"epoch": int(last_epoch + round(step * (i + 1))), "value": price * math.exp(c),
+                         "low": price * math.exp(c - z80 * s), "high": price * math.exp(c + z80 * s),
+                         "q25": price * math.exp(c - z50 * s), "q75": price * math.exp(c + z50 * s)})
+        end = path[-1]
+        target = {"epoch": end["epoch"], "median": end["value"], "low": end["low"], "high": end["high"],
+                  "q25": end["q25"], "q75": end["q75"], "change": end["value"] / price - 1,
+                  "exp_high": price * math.exp(max(hi_rel, float(center[-1]))),
+                  "exp_low": price * math.exp(min(lo_rel, float(center[-1])))}
+        return {"path": path, "target": target,
+                "scenarios": [[{"epoch": path[i]["epoch"], "value": v} for i, v in enumerate(sc)] for sc in scenarios]}
 
     def _tick_interval(self) -> float:
         if len(self.epochs) < 3:
@@ -209,6 +269,10 @@ class Predictor:
         price = self.prices[-1]
         while self.pending and self.count - self.pending[0].index >= self.horizon:
             p = self.pending.popleft()
+            if p.median:
+                inside = p.low <= price <= p.high
+                self.price_err.append((abs(price - p.median), abs(price - p.price), inside))
+                self.band_scale = min(4.0, max(0.25, self.band_scale * math.exp(0.02 * ((0.0 if inside else 1.0) - 0.2))))
             if price == p.price:
                 continue  # empate: não ensina nada
             up = price > p.price
@@ -258,6 +322,9 @@ class Predictor:
             "direction": None if p_up is None else ("SOBE" if p_up >= 0.5 else "DESCE"),
             "confidence": None if p_up is None else abs(p_up - 0.5) * 2,
             "path": pred.get("path", []),
+            "target": pred.get("target"),
+            "scenarios": pred.get("scenarios", []),
+            "price_stats": self.price_stats(),
             "neighbors": pred.get("neighbors", 0),
             "methods": methods,
             "context": self.context,

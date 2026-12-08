@@ -55,12 +55,17 @@ body[data-mode=real] #environment,body[data-mode=real] .status{color:var(--down)
 .chart{height:440px}
 .legend{display:flex;flex-wrap:wrap;gap:14px;padding:8px 14px 10px;border-top:1px solid var(--line);color:var(--muted);font-size:11.5px}
 .legend span{display:inline-flex;align-items:center;gap:6px}
-.sw{display:inline-block;width:14px;height:3px;border-radius:2px}.sw-real{background:#4c8dff}.sw-pred{background:linear-gradient(90deg,var(--up) 50%,var(--down) 50%)}.sw-band{height:0;border-top:2px dashed rgba(240,185,11,.7)}.sw-entry{background:#a78bfa}
+.sw{display:inline-block;width:14px;height:3px;border-radius:2px}.sw-real{background:#4c8dff}.sw-pred{background:linear-gradient(90deg,var(--up) 50%,var(--down) 50%)}.sw-band{height:0;border-top:2px dashed rgba(240,185,11,.7)}.sw-entry{background:#a78bfa}.sw-q50{height:0;border-top:2px dotted rgba(240,185,11,.9)}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%}.dot.up{background:var(--up)}.dot.down{background:var(--down)}
 .seg{display:flex;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:2px}
 .seg button{border:0;background:transparent;color:var(--muted);font:600 12px var(--sans);padding:5px 10px;border-radius:6px;cursor:pointer}
 .seg button:hover{color:var(--text)}.seg button.on{background:var(--panel-2);color:var(--text);box-shadow:0 0 0 1px var(--line-2) inset}
 
+.target-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line)}.target-strip>div:first-child{grid-row:span 2;display:flex;flex-direction:column;justify-content:center;background:rgba(240,185,11,.04)}.target-strip>div:nth-child(n+2){border-bottom:1px solid var(--line)}
+.target-strip>div{padding:9px 12px;border-right:1px solid var(--line);min-width:0}.target-strip>div:last-child{border-right:0}
+.target-strip span{display:block;font-size:10.5px;color:var(--muted);letter-spacing:.5px;text-transform:uppercase;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.target-strip strong{display:block;font-size:13.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.target-strip small{color:var(--muted);font-size:11px}
+#tgtPrice{font-size:22px}
 /* formulários e botões */
 input,select,textarea{width:100%;padding:8px 10px;border:1px solid var(--line-2);border-radius:var(--r-sm);color:var(--text);background:var(--bg);font:13px var(--sans);transition:border-color .15s,box-shadow .15s}
 input.num{font-family:var(--mono)}
@@ -156,5 +161,5 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}td.up{color:var(--up)}td.down
 ::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:#222a36;border-radius:9px;border:2px solid transparent;background-clip:padding-box}::-webkit-scrollbar-track{background:transparent}
 
 @media (max-width:1400px){.workspace{grid-template-columns:minmax(0,1fr) 340px;grid-template-areas:"a side" "b side" "dock dock"}.tiles{grid-template-columns:repeat(4,1fr)}.kv.sig{display:none}}
-@media (max-width:1000px){.topbar{flex-wrap:wrap;gap:12px}.workspace{grid-template-columns:1fr;grid-template-areas:"a" "b" "side" "dock"}.side{position:static}.methods{grid-template-columns:1fr}.context{grid-template-columns:1fr 1fr}.manual .fields{grid-template-columns:1fr 1fr}.chart{height:340px}.tiles{grid-template-columns:repeat(2,1fr)}}
+.target-strip{}@media (max-width:1000px){.target-strip{grid-template-columns:1fr 1fr}.topbar{flex-wrap:wrap;gap:12px}.workspace{grid-template-columns:1fr;grid-template-areas:"a" "b" "side" "dock"}.side{position:static}.methods{grid-template-columns:1fr}.context{grid-template-columns:1fr 1fr}.manual .fields{grid-template-columns:1fr 1fr}.chart{height:340px}.tiles{grid-template-columns:repeat(2,1fr)}}
 @media print{.topbar,.notice,.chart-panel,.side,.tabs,.statusbar,.pane-tools,.drawer{display:none!important}.workspace{display:block;padding:0}.tab-pane{display:none!important}.tab-pane[data-pane=relatorio]{display:block!important}body,.shell{background:#fff;color:#000}.panel{box-shadow:none;border:0;background:#fff}.tiles div,th{background:#f3f3f3!important;color:#000}td{color:#000}.table-wrap{max-height:none;overflow:visible}}

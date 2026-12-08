@@ -15,6 +15,14 @@ def _znorm(a: np.ndarray) -> np.ndarray:
 
 def pattern_forecast(returns: np.ndarray, window: int = 20, horizon: int = 5, k: int = 40, exclude_recent: int = 0):
     """Retorna (p_subida, caminho_médio_de_retornos[horizon], n_vizinhos) ou None se não houver histórico."""
+    a = analogs(returns, window, horizon, k, exclude_recent)
+    return None if a is None else (a["p_up"], a["mean"], a["k"])
+
+
+def analogs(returns: np.ndarray, window: int = 20, horizon: int = 5, k: int = 40, exclude_recent: int = 0):
+    """Trechos do histórico mais parecidos com o momento atual e o que veio depois de cada um.
+    Retorna p_subida, caminho médio, os caminhos acumulados de cada vizinho (k x horizon),
+    os pesos e a ordem do mais parecido ao menos parecido."""
     n = returns.size
     if n < window + horizon + k + 10:
         return None
@@ -34,5 +42,7 @@ def pattern_forecast(returns: np.ndarray, window: int = 20, horizon: int = 5, k:
     ups = float((weights * (total > 0)).sum())
     downs = float((weights * (total < 0)).sum())
     p_up = (ups + 1.0) / (ups + downs + 2.0)  # suavização de Laplace
-    path = np.average(np.cumsum(fut, axis=1), axis=0, weights=weights)
-    return p_up, path, kk
+    cum = np.cumsum(fut, axis=1)
+    path = np.average(cum, axis=0, weights=weights)
+    return {"p_up": p_up, "mean": path, "k": kk, "paths": cum, "weights": weights / weights.sum(),
+            "order": np.argsort(dist[idx])}

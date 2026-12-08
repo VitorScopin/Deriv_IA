@@ -111,3 +111,33 @@ def test_peek_uses_forming_candle_without_changing_state():
     assert (list(p.prices), list(p.epochs), list(p.highs), p.count, len(p.pending)) == before
     snap = p.snapshot()
     assert snap["live"] and snap["recent"][-1]["epoch"] == 400 * 60
+
+
+def test_price_path_forecast_has_target_bands_and_calibrates():
+    rng = random.Random(11)
+    price, rows = 100.0, []
+    for i in range(4000):
+        price *= math.exp(rng.gauss(0, 0.0005))
+        rows.append((i, price))
+    p = Predictor("T", horizon=10)
+    p.warm_up(rows, train_last=2500)
+    snap = p.snapshot()
+    tg = snap["target"]
+    assert tg["low"] < tg["q25"] < tg["median"] < tg["q75"] < tg["high"]
+    assert tg["exp_low"] <= tg["median"] <= tg["exp_high"]
+    assert len(snap["path"]) == 10 and len(snap["scenarios"]) == 3
+    st = snap["price_stats"]
+    assert st["n"] >= 400 and 0.7 < st["coverage80"] < 0.9  # faixa de 80% acerta perto de 80%
+
+
+def test_price_forecast_beats_standing_still_on_trend():
+    rng = random.Random(4)
+    price, rows, drift = 100.0, [], 0.0008
+    for i in range(3500):
+        if i % 300 == 0:
+            drift = -drift
+        price *= math.exp(drift + rng.gauss(0, 0.0003))
+        rows.append((i, price))
+    p = Predictor("T", horizon=5)
+    p.warm_up(rows, train_last=2500)
+    assert p.price_stats()["skill"] > 0.1  # erro menor que simplesmente repetir o último preço
