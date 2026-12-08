@@ -9,6 +9,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import indicators as ind
+from . import stats_models as sm
+from .factors import factors as price_factors
 from .patterns import analogs
 
 # id: (nome, grupo, tipo) — tipo "trend" ganha força em mercado com tendência, "reversion" em mercado lateral
@@ -32,10 +34,19 @@ METHODS: dict[str, tuple[str, str, str]] = {
     "zscore": ("Desvio da média (z-score)", "Osciladores", "reversion"),
     "niveis": ("Suporte e resistência (pivôs)", "Velas e níveis", "reversion"),
     "velas": ("Padrões de candlestick", "Velas e níveis", "neutral"),
+    "theta": ("Método Theta (estilo StatsForecast)", "Modelos estatísticos", "neutral"),
+    "holt": ("Suavização exponencial de Holt", "Modelos estatísticos", "neutral"),
+    "ar": ("Autorregressivo AR(5)", "Modelos estatísticos", "neutral"),
     "aprendizado": ("Aprendizado online (combina tudo)", "Aprendizado", "neutral"),
+    "arvores": ("Árvores com gradiente + fatores Qlib (estilo FreqAI)", "Aprendizado", "neutral"),
 }
-BASE_METHODS = [m for m in METHODS if m != "aprendizado"]
+LEARNED = ("aprendizado", "arvores")
+BASE_METHODS = [m for m in METHODS if m not in LEARNED]
 N_FEATURES = len(BASE_METHODS) + 4
+
+
+def _phi(z: float) -> float:
+    return 0.5 * (1 + math.erf(max(-6.0, min(6.0, z)) / math.sqrt(2)))
 
 
 def sigmoid(z: float) -> float:
@@ -131,6 +142,20 @@ def analyse(closes: np.ndarray, bars: Bars, horizon_bars: float, horizon: int, w
     cs, names = ind.candle_patterns(o, h, l, c)
     out["velas"] = sigmoid(0.6 * cs)
 
+    # modelos estatísticos: probabilidade pelo fim do caminho previsto vs. incerteza do prazo
+    sd_h = max(sigma * math.sqrt(horizon), 1e-12)
+    stats_paths = {}
+    for name, fn in (("theta", sm.theta), ("holt", sm.holt)):
+        pth = fn(closes, horizon)
+        stats_paths[name] = pth
+        out[name] = 0.5 if pth is None else _phi(float(pth[-1]) / sd_h)
+    arr = sm.ar(closes, horizon)
+    if arr is None:
+        out["ar"], stats_paths["ar"] = 0.5, None
+    else:
+        stats_paths["ar"] = arr[0]
+        out["ar"] = _phi(float(arr[0][-1]) / max(arr[1] * math.sqrt(horizon), 1e-12))
+
     # regime de mercado: Hurst + ADX
     hu = ind.hurst(closes)
     strength = max(-1.0, min(1.0, (hu - 0.5) * 4 + (adx_v - 20) / 30))
@@ -148,6 +173,8 @@ def analyse(closes: np.ndarray, bars: Bars, horizon_bars: float, horizon: int, w
         "probs": out, "features": features, "sigma": sigma,
         "neighbors": pat["k"] if pat else 0,
         "analogs": pat,
+        "stats_paths": stats_paths,
+        "factors": price_factors(o, h, l, c),
         "context": {"regime": regime, "hurst": round(hu, 3), "adx": round(adx_v, 1), "strength": round(strength, 2),
                     "candles": names, "support": None if sup is None else float(sup),
                     "resistance": None if res is None else float(res)},

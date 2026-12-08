@@ -33,6 +33,8 @@ class Profile:
     max_losses: int  # perdas seguidas que pausam o robô
     cooldown: float  # segundos de espera entre operações
     max_stake_mult: float  # valor pode crescer até isto x base quando a confiança é alta
+    min_meta: float = 0.0  # chance mínima, pela meta-rotulagem, de o conjunto acertar (0 = não exige)
+    skip_ood: bool = False  # não opera quando o mercado está fora do padrão do treino (índice de dissimilaridade)
 
 
 PROFILES = {
@@ -40,10 +42,12 @@ PROFILES = {
     for p in (
         Profile("conservador", "Conservador",
                 "Só entra nos 5% de sinais mais fortes, e só se a chance prevista e o acerto já comprovado da IA "
-                "superarem o ponto de empate do payout. Pode ficar muito tempo sem operar.",
-                0.95, True, 0.0, 300, 0.0, 5, 3, 20, 1.0),
-        Profile("moderado", "Moderado", "Entra nos 15% de sinais mais fortes da IA.",
-                0.85, False, 0.0, 150, 0.0, 10, 5, 8, 1.0),
+                "superarem o ponto de empate do payout, a meta-rotulagem confirmar e o mercado estiver dentro do padrão. "
+                "Pode ficar muito tempo sem operar.",
+                0.95, True, 0.0, 300, 0.0, 5, 3, 20, 1.0, 0.55, True),
+        Profile("moderado", "Moderado", "Entra nos 15% de sinais mais fortes da IA, quando a meta-rotulagem não desaconselha "
+                "e o mercado está dentro do padrão.",
+                0.85, False, 0.0, 150, 0.0, 10, 5, 8, 1.0, 0.5, True),
         Profile("agressivo", "Agressivo", "Entra nos 35% de sinais mais fortes e aumenta o valor (até 2x) nos mais fortes. Opera bastante, mais risco.",
                 0.65, False, 0.0, 50, 0.0, 20, 8, 3, 2.0),
     )
@@ -282,7 +286,9 @@ class Trader:
         need = hist[min(len(hist) - 1, int(prof.percentile * len(hist)))] if len(hist) >= 30 else None
         rank = (sum(1 for s in hist if s < strength) / len(hist)) if hist else 0.0
         sig = {"t": int(time.time()), "direction": "SOBE" if direction == "CALL" else "DESCE", "p": round(p, 4),
-               "need": None if need is None else round(0.5 + need, 4), "rank": round(rank, 3)}
+               "need": None if need is None else round(0.5 + need, 4), "rank": round(rank, 3),
+               "meta": None if pred.get("meta") is None else round(float(pred["meta"]), 3),
+               "meta_ready": bool(pred.get("meta_ready")), "ood": bool(pred.get("ood"))}
         self.signal = sig
         ens = scores.get("conjunto")
         if ens is None or ens.total < prof.min_samples:
@@ -293,6 +299,13 @@ class Trader:
             return None
         if strength <= 0 or strength < need:
             sig["reason"] = f"Sinal {p:.1%} ainda fraco: precisa de {0.5 + need:.1%} ou mais"
+            return None
+        if prof.skip_ood and pred.get("ood"):
+            sig["reason"] = "Mercado fora do padrão do que a IA já viu (índice de dissimilaridade alto)"
+            return None
+        meta = pred.get("meta")
+        if prof.min_meta and pred.get("meta_ready") and meta is not None and meta < prof.min_meta:
+            sig["reason"] = f"Meta-rotulagem: só {meta:.0%} de chance de este sinal acertar (mínimo {prof.min_meta:.0%})"
             return None
         if prof.min_accuracy and ens.hits / max(ens.total, 1) < prof.min_accuracy:
             sig["reason"] = "Acerto da IA abaixo do mínimo do perfil"
@@ -329,6 +342,9 @@ class Trader:
                     self.signal["reason"] = f"Acerto da IA ({ens.hits / max(ens.total, 1):.1%}) abaixo do empate do payout ({breakeven:.1%})"
                     self._note_once("Conservador aguardando: a IA ainda não acerta acima do empate deste payout.")
                     return
+                p_cal = pred.get("p_cal")
+                if p_cal is not None:  # usa a chance calibrada (Platt), mais honesta que a bruta
+                    p = min(p, float(p_cal) if direction == "CALL" else 1 - float(p_cal))
                 if p < breakeven + prof.edge:
                     self.signal["reason"] = f"Chance {p:.1%} abaixo do empate do payout ({breakeven + prof.edge:.1%})"
                     return

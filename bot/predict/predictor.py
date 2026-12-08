@@ -3,7 +3,9 @@
 Cada método dá uma probabilidade de o preço estar mais alto daqui a `horizon` ticks.
 Quando esse prazo passa, o resultado real é conferido e:
 - os pesos do conjunto são ajustados (método Hedge: quem erra perde peso);
-- o modelo de aprendizado online (regressão logística) é treinado com o resultado.
+- o modelo de aprendizado online (regressão logística) é treinado com o resultado;
+- o modelo de árvores (estilo FreqAI) guarda o exemplo e é retreinado de tempos em tempos;
+- a calibração (Platt) e a meta-rotulagem (López de Prado) aprendem quando o conjunto acerta.
 """
 from __future__ import annotations
 
@@ -17,14 +19,21 @@ import numpy as np
 
 from . import indicators as ind
 from . import methods as M
+from .trees import TreeModel
 
 METHODS = {k: v[0] for k, v in M.METHODS.items()}
 N_FEATURES = M.N_FEATURES
+N_META = 8  # viés + 7 características da meta-rotulagem
 NORMAL = NormalDist()
 
 
 def _sigmoid(z: float) -> float:
     return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
+
+
+def _logit(p: float) -> float:
+    p = min(0.999, max(0.001, p))
+    return math.log(p / (1 - p))
 
 
 def _clip(p: float, lo: float = 0.02, hi: float = 0.98) -> float:
@@ -61,6 +70,9 @@ class Pending:
     median: float = 0.0
     low: float = 0.0
     high: float = 0.0
+    tree_x: list | None = None
+    meta_x: list | None = None
+    p_meta: float = 0.5
 
 
 @dataclass
@@ -97,11 +109,15 @@ class Predictor:
         self.live: dict | None = None  # última previsão provisória (vela em formação)
         self.band_scale: float = 1.0  # ajusta a largura das faixas para cobrirem ~80% dos resultados
         self.price_err = deque(maxlen=500)  # (erro da previsão, erro de "ficar parado", dentro da faixa 80%)
+        self.tree = TreeModel()
+        self.platt = [1.0, 0.0]  # calibração: p_cal = sigmoid(a * logit(p) + b)
+        self.meta_coef = [0.0] * N_META  # meta-rotulagem: chance de o conjunto acertar
+        self.meta_n = 0
 
     # ---- estado salvo no banco ----
     def state(self) -> dict:
         return {"weights": self.weights, "coef": self.coef, "scores": {k: vars(v) for k, v in self.scores.items()},
-                "band_scale": self.band_scale}
+                "band_scale": self.band_scale, "platt": self.platt, "meta_coef": self.meta_coef, "meta_n": self.meta_n}
 
     def price_stats(self) -> dict:
         e = list(self.price_err)
@@ -125,6 +141,13 @@ class Predictor:
             self.band_scale = min(4.0, max(0.25, float(state.get("band_scale", 1.0))))
         except (TypeError, ValueError):
             pass
+        pl = state.get("platt") or []
+        if len(pl) == 2:
+            self.platt = [float(v) for v in pl]
+        mc = state.get("meta_coef") or []
+        if len(mc) == N_META:
+            self.meta_coef = [float(v) for v in mc]
+            self.meta_n = int(state.get("meta_n", 0))
         c = state.get("coef") or []
         if len(c) == N_FEATURES + 1:
             self.coef = [float(v) for v in c]
@@ -145,7 +168,8 @@ class Predictor:
         if pred is not None:
             tg = pred["target"]
             self.pending.append(Pending(self.count, float(quote), pred["probs"], pred["p_up"], pred["features"], int(epoch),
-                                        tg["median"], tg["low"], tg["high"]))
+                                        tg["median"], tg["low"], tg["high"], pred.pop("_tree_x", None),
+                                        pred.pop("_meta_x", None), pred["meta"]))
             self.last = pred
         return pred
 
@@ -167,6 +191,8 @@ class Predictor:
                 if d is not None:
                     s.appendleft(d)
         if pred is not None:
+            pred.pop("_tree_x", None)
+            pred.pop("_meta_x", None)
             self.live = pred
         return pred
 
@@ -202,16 +228,34 @@ class Predictor:
         probs, f, sigma = a["probs"], a["features"], a["sigma"]
         self.context = a["context"]
         probs["aprendizado"] = _clip(_sigmoid(self.coef[0] + sum(c * v for c, v in zip(self.coef[1:], f))))
+        # árvores (estilo FreqAI) com os sinais dos métodos + fatores de preço (estilo Qlib)
+        tree_x = list(f) + list(a.get("factors") or [])
+        p_tree, di, ood = self.tree.predict(tree_x)
+        probs["arvores"] = _clip(p_tree)
+        self.context = {**self.context, "di": None if di is None else round(di, 2), "fora_do_padrao": ood,
+                        "arvores_treinos": self.tree.trainings}
         pat = (None, None, a["neighbors"]) if a["neighbors"] else None
         total_w = sum(self.weights.values()) or 1.0
         p_up = _clip(sum(self.weights[m] * probs[m] for m in METHODS) / total_w, 0.01, 0.99)
+        p_cal = _clip(_sigmoid(self.platt[0] * _logit(p_up) + self.platt[1]), 0.01, 0.99)
+        # meta-rotulagem: características que dizem quando o conjunto costuma acertar
+        side = 1.0 if p_up >= 0.5 else -1.0
+        signals = [probs[m] - 0.5 for m in M.BASE_METHODS if abs(probs[m] - 0.5) > 1e-6]
+        agree = (sum(1 for s in signals if s * side > 0) / len(signals) * 2 - 1) if signals else 0.0
+        an = a.get("analogs")
+        an_c = ((an["p_up"] - 0.5) * 2 * side) if an else 0.0
+        meta_x = [1.0, abs(p_up - 0.5) * 4, agree, an_c, float(self.context.get("strength", 0.0)),
+                  0.0 if di is None else min(3.0, di) - 1.0, 1.0 if ood else 0.0, (probs["arvores"] - 0.5) * 2 * side]
+        meta = _clip(_sigmoid(sum(c * v for c, v in zip(self.meta_coef, meta_x))), 0.01, 0.99)
         price = float(x[-1])
-        fc = self._forecast_path(price, p_up, sigma, a.get("analogs"))
+        fc = self._forecast_path(price, p_up, sigma, a.get("analogs"), a.get("stats_paths"))
         return {"symbol": self.symbol, "epoch": int(self.epochs[-1]), "price": price, "horizon": self.horizon,
-                "p_up": p_up, "probs": probs, "features": f, "sigma": sigma, **fc,
-                "neighbors": pat[2] if pat else 0}
+                "p_up": p_up, "p_cal": p_cal, "meta": meta, "meta_ready": self.meta_n >= 100, "ood": ood, "di": di,
+                "probs": probs, "features": f, "sigma": sigma, **fc,
+                "neighbors": pat[2] if pat else 0, "_tree_x": tree_x, "_meta_x": meta_x}
 
-    def _forecast_path(self, price: float, p_up: float, sigma: float, an: dict | None) -> dict:
+    def _forecast_path(self, price: float, p_up: float, sigma: float, an: dict | None,
+                       stats: dict | None = None) -> dict:
         """Como o gráfico deve estar em cada passo até o fim do prazo.
 
         Centro: mistura a deriva coerente com a probabilidade do conjunto e o caminho médio dos
@@ -240,6 +284,10 @@ class Predictor:
         else:
             hi_rel = float(center[-1] + 0.8 * spread[-1])
             lo_rel = float(center[-1] - 0.8 * spread[-1])
+        sp = [np.asarray(v, float) for v in (stats or {}).values() if v is not None and len(v) == H]
+        if sp:  # formato médio dos modelos estatísticos (Theta/Holt/AR), sem mudar o ponto final
+            smean = np.mean(sp, axis=0)
+            center = center + 0.3 * (smean - smean[-1] * steps / H)
         spread = spread * self.band_scale
         z80, z50 = 1.2816, 0.6745
         step = self._tick_interval()
@@ -285,6 +333,19 @@ class Predictor:
             s = sum(self.weights.values())
             self.weights = {m: w / s for m, w in self.weights.items()}
             self.scores["conjunto"].add(p.ensemble, up)
+            # calibração de Platt: um passo de gradiente em (a, b)
+            z = _logit(p.ensemble)
+            pc = _sigmoid(self.platt[0] * z + self.platt[1])
+            self.platt[0] += 0.01 * (float(up) - pc) * z
+            self.platt[1] += 0.01 * (float(up) - pc)
+            # meta-rotulagem: o conjunto acertou?
+            if p.meta_x is not None:
+                hit = float((p.ensemble >= 0.5) == up)
+                e = hit - p.p_meta
+                self.meta_coef = [c * (1 - 1e-4) + 0.02 * e * v for c, v in zip(self.meta_coef, p.meta_x)]
+                self.meta_n += 1
+            if p.tree_x is not None:
+                self.tree.add(p.tree_x, up)
             # regressão logística: um passo de gradiente
             err = float(up) - p.probs["aprendizado"]
             self.coef[0] += self.lr * err
@@ -319,6 +380,9 @@ class Predictor:
             "price": pred.get("price"),
             "horizon": self.horizon,
             "p_up": p_up,
+            "p_cal": pred.get("p_cal"),
+            "meta": pred.get("meta"),
+            "meta_ready": self.meta_n >= 100,
             "direction": None if p_up is None else ("SOBE" if p_up >= 0.5 else "DESCE"),
             "confidence": None if p_up is None else abs(p_up - 0.5) * 2,
             "path": pred.get("path", []),

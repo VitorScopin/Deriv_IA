@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+import asyncio
 import math
 import os
 import re
@@ -168,6 +169,39 @@ async def trader_report(request: Request, session_id: int | None = None):
     if rep is None:
         raise HTTPException(404, "Sessão não encontrada")
     return rep
+
+
+class BacktestIn(BaseModel):
+    symbol: str = "R_100"
+    profile: str = "moderado"
+    duration: int = 0  # 0 = ticks; >0 = minutos (usa velas)
+    stake: float = 1.0
+    payout: float = 0.95
+
+
+@app.post("/api/backtest")
+async def backtest(body: BacktestIn, request: Request):
+    """Repassa o histórico salvo pela IA e pelas regras do perfil, com payout fixo."""
+    local_only(request)
+    from bot.backtest import run_backtest
+    from bot.trader import DURATIONS, PROFILES
+
+    if body.profile not in PROFILES or body.duration not in DURATIONS:
+        raise HTTPException(400, "Perfil ou prazo inválido")
+    if not 0.1 <= body.payout <= 2.0 or body.stake <= 0:
+        raise HTTPException(400, "Payout ou valor inválido")
+    if body.duration:
+        _, g, horizon = engine.time_key(body.symbol, body.duration)
+        rows = [(c["epoch"], c["close"], (c["open"], c["high"], c["low"]))
+                for c in storage.recent_candles(body.symbol, g, 2000)[:-1]]
+        kw = {"horizon": horizon, "bars_mode": True, "window": 12, "warm": 150}
+    else:
+        rows = [(r["epoch"], r["quote"]) for r in storage.recent_ticks(body.symbol, 3000)]
+        kw = {"horizon": settings.horizon, "bars_mode": False, "warm": 300}
+    if len(rows) < 600:
+        raise HTTPException(400, f"Histórico curto ({len(rows)} pontos). Deixe o robô coletando mais um pouco.")
+    return await asyncio.to_thread(run_backtest, rows, symbol=body.symbol, profile=body.profile,
+                                   stake=body.stake, payout=body.payout, **kw)
 
 
 @app.post("/api/trader/stop")

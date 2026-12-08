@@ -92,13 +92,15 @@ export const layout=`
     <div class="pane-tools"><select id="repSelect"></select><button id="repCsv" class="btn ghost sm">Baixar CSV</button><button id="repPrint" class="btn ghost sm">Imprimir / PDF</button></div>
     <p id="repHead" class="hint">Nenhuma sessão ainda.</p>
     <div id="repTiles" class="tiles"></div>
+    <div class="backtest"><div class="pane-tools"><strong class="bt-title">Backtest</strong><span class="hint">Repassa o histórico salvo pela IA com o perfil e o prazo escolhidos no robô.</span><label class="hint">Payout <input id="btPayout" type="number" min="10" max="200" step="1" value="95" class="sm-num">%</label><button id="btRun" class="btn ghost sm">Rodar backtest</button></div>
+     <p id="btHead" class="hint"></p><div id="btTiles" class="tiles"></div><svg id="btCurve" class="bt-curve" viewBox="0 0 600 90" preserveAspectRatio="none"></svg></div>
     <div class="table-wrap"><table id="repTable"><thead><tr><th>#</th><th>Entrada</th><th>Direção</th><th>Duração</th><th class="r">Valor</th><th class="r">IA</th><th class="r">Preço entrada</th><th>Saída</th><th class="r">Preço saída</th><th class="r">Resultado</th><th class="r">Acumulado</th></tr></thead><tbody></tbody></table></div>
    </div>
 
    <div class="tab-pane" data-pane="ia" id="ia">
     <div id="context" class="context"></div>
     <div id="methods" class="methods"></div>
-    <p class="hint">20 métodos em 5 grupos. Cada um dá a chance de alta ao fim do prazo escolhido (ticks ou minutos); os períodos se ajustam ao prazo e o regime do mercado reforça os métodos de tendência ou de reversão. Os pesos mudam sozinhos conforme o acerto. Em índices sintéticos, perto de 50% é o esperado.</p>
+    <p class="hint">24 métodos em 6 grupos. As árvores só opinam depois de 600 resultados conferidos; a meta-rotulagem e o índice de dissimilaridade aparecem no quadro acima. Cada um dá a chance de alta ao fim do prazo escolhido (ticks ou minutos); os períodos se ajustam ao prazo e o regime do mercado reforça os métodos de tendência ou de reversão. Os pesos mudam sozinhos conforme o acerto. Em índices sintéticos, perto de 50% é o esperado.</p>
    </div>
 
    <div class="tab-pane" data-pane="digitos">

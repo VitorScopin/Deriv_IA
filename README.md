@@ -30,7 +30,7 @@ No card **Robô automático** você escolhe o perfil, o valor base, a meta de lu
 | Moderado | 15% de sinais mais fortes | 150 previsões | 10x base | 5 | fixo |
 | Agressivo | 35% de sinais mais fortes | 50 previsões | 20x base | 8 | até 2x base nos mais fortes |
 
-O mínimo é **relativo**: com 20 métodos votando, a média costuma ficar perto de 50%, então o robô compara o sinal atual com os sinais recentes da própria IA. O card mostra ao vivo o sinal, quanto ele precisa e por que está esperando.
+O mínimo é **relativo**: com 24 métodos votando, a média costuma ficar perto de 50%, então o robô compara o sinal atual com os sinais recentes da própria IA. O card mostra ao vivo o sinal, quanto ele precisa e por que está esperando.
 
 **Duração:** por ticks (horizonte da IA) ou por tempo: 1, 2, 3, 5, 10 ou 15 minutos. Por tempo, a IA usa um previsor separado sobre velas (1 min até 10 min; 5 min para 15 min) e prevê o fechamento daqui a N velas. Ela aprende a cada vela fechada, mas reavalia a cada 5 segundos usando a vela ainda em formação, então o robô pode entrar a qualquer momento.
 
@@ -56,6 +56,20 @@ Métodos que votam (em `bot/predict/methods.py`), 20 no total:
 **Como o gráfico vai estar no fim do prazo:** além de sobe/desce, a IA projeta o caminho do preço passo a passo até o fim do prazo escolhido (ticks, 1, 5 ou 15 min): linha do caminho mais provável, faixa provável de 50% e faixa ampla de 80%, e três cenários tirados dos trechos mais parecidos do histórico. O ponto final segue a probabilidade do conjunto e o formato vem dos trechos parecidos; a largura das faixas mistura a volatilidade recente com a dispersão desses trechos. Embaixo do gráfico aparecem o preço previsto no fim (com horário), as faixas, a máxima e a mínima esperadas no período e a precisão: quanto o erro do preço previsto é menor que o de simplesmente repetir o preço atual, e quantas vezes o resultado caiu dentro da faixa de 80%. A largura das faixas se recalibra sozinha para acertar perto de 80%.
 
 Cada previsão é conferida depois do prazo e gravada na tabela `predictions`; os pesos e o modelo ficam em `model_state` e continuam de onde pararam ao reiniciar. Também mostra a frequência dos dígitos (para contratos de dígitos). Em índices sintéticos, acerto perto de 50% é o esperado: a previsão é informativa, não garantia.
+
+## O que veio de outros projetos do GitHub
+
+Ideias estudadas em projetos abertos de IA para trading e reescritas do zero aqui (nenhum código copiado):
+
+- **Fatores de preço** no estilo do Alpha158 do [microsoft/qlib](https://github.com/microsoft/qlib) (MIT): formato da vela, retorno, médias, desvio, inclinação, R², resíduo, máximos/mínimos, quantis, posição no canal e contagem de altas em 5 janelas.
+- **Árvores com gradiente retreinadas em segundo plano** e **índice de dissimilaridade**, ideias do FreqAI do [freqtrade/freqtrade](https://github.com/freqtrade/freqtrade) (GPL-3.0, só a ideia): quando o mercado atual não se parece com o treino, os perfis Conservador e Moderado não operam.
+- **Modelos estatísticos** Theta, Holt amortecido e AR(5), como no [Nixtla/statsforecast](https://github.com/Nixtla/statsforecast) e no [unit8co/darts](https://github.com/unit8co/darts) (Apache-2.0). Entram como métodos e dão forma ao caminho previsto.
+- **Faixas adaptativas** que miram 80% de cobertura, ideia da previsão conformal para séries temporais ([aangelopoulos/conformal-time-series](https://github.com/aangelopoulos/conformal-time-series), MIT).
+- **Meta-rotulagem** (López de Prado): um segundo modelo aprende quando o sinal do conjunto costuma acertar e filtra as entradas.
+- **Calibração de Platt** da probabilidade, usada no teste de empate do payout.
+- **Backtest** com o histórico salvo, como em freqtrade, pybroker e Qlib: aba Relatório > Rodar backtest (`POST /api/backtest`).
+
+Aviso honesto: índices sintéticos da Deriv são gerados aleatoriamente, e estudos como o [dukepsk-lab/OPX](https://github.com/dukepsk-lab/OPX) concluem que IA não vence opções binárias de 1 minuto. Esses recursos servem para o robô **evitar** entradas ruins, não para garantir lucro. Use a conta demo.
 
 ## Motor do robô (etapa 1)
 
