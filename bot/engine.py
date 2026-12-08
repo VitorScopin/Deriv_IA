@@ -18,6 +18,7 @@ from .trader import Trader
 from .storage import Storage
 
 log = logging.getLogger("deriv_ia.engine")
+PEEK_SECONDS = 5.0
 
 
 class Engine:
@@ -41,6 +42,8 @@ class Engine:
         self.predictors: dict[str, Predictor] = {}
         self.time_predictors: dict[tuple[str, int, int], Predictor] = {}  # (ativo, granularidade, horizonte)
         self._loading: dict[tuple[str, int, int], asyncio.Future] = {}
+        self._last_peek: dict[tuple, float] = {}
+        self._watched: dict[tuple, float] = {}  # prazos que a interface está mostrando
         self.trader = Trader(self)
 
     # ---- controle ----
@@ -259,6 +262,27 @@ class Engine:
                             self.trader.on_prediction(symbol, p, key)
             rows.append(current)
             self.storage.upsert_candles(symbol, g, ((c.epoch, c.open, c.high, c.low, c.close) for c in rows))
+        self._peek_time_predictors(symbol)
+
+    def _peek_time_predictors(self, symbol: str) -> None:
+        """Na operação por tempo, reavalia com a vela em formação a cada poucos segundos."""
+        now = time.monotonic()
+        for key, tp in self.time_predictors.items():
+            if key[0] != symbol or now - self._last_peek.get(key, 0) < PEEK_SECONDS:
+                continue
+            if self.trader._pred_key != key and now - self._watched.get(key, 0) > 10:
+                continue  # ninguém olhando este prazo agora
+            b = self._builders.get((symbol, key[1]))
+            if b is None or b.current is None:
+                continue
+            self._last_peek[key] = now
+            c = b.current
+            p = tp.peek(c.epoch, c.close, (c.open, c.high, c.low))
+            if p is not None:
+                self.trader.on_prediction(symbol, p, key)
+
+    def mark_watched(self, key: tuple) -> None:
+        self._watched[key] = time.monotonic()
 
     # ---- operações fechadas (manuais ou futuras automáticas) ----
     async def sync_trades(self, ws: DerivWS) -> int:

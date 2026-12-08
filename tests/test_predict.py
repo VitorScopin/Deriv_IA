@@ -94,3 +94,20 @@ def test_old_state_with_fewer_methods_is_merged():
     q = Predictor("X")
     q.load_state({"weights": {"padroes": 0.5, "rsi": 0.5}, "coef": [0.0] * 3})
     assert abs(sum(q.weights.values()) - 1) < 1e-9 and "ichimoku" in q.weights
+
+
+def test_peek_uses_forming_candle_without_changing_state():
+    rng = random.Random(9)
+    price, rows = 100.0, []
+    for i in range(400):
+        o = price
+        price *= math.exp(rng.gauss(0, 0.001))
+        rows.append((i * 60, price, (o, max(o, price), min(o, price))))
+    p = Predictor("T", horizon=5, window=12, bars_mode=True, max_ticks=300)
+    p.warm_up(rows, train_last=100)
+    before = (list(p.prices), list(p.epochs), list(p.highs), p.count, len(p.pending))
+    live = p.peek(400 * 60, price * 1.01, (price, price * 1.01, price))
+    assert live is not None and live["epoch"] == 400 * 60
+    assert (list(p.prices), list(p.epochs), list(p.highs), p.count, len(p.pending)) == before
+    snap = p.snapshot()
+    assert snap["live"] and snap["recent"][-1]["epoch"] == 400 * 60

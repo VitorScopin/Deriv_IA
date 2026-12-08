@@ -32,7 +32,7 @@ No card **Robô automático** você escolhe o perfil, o valor base, a meta de lu
 
 O mínimo é **relativo**: com 20 métodos votando, a média costuma ficar perto de 50%, então o robô compara o sinal atual com os sinais recentes da própria IA. O card mostra ao vivo o sinal, quanto ele precisa e por que está esperando.
 
-**Duração:** por ticks (horizonte da IA) ou por tempo: 1, 2, 3, 5, 10 ou 15 minutos. Por tempo, a IA usa um previsor separado sobre velas (1 min até 10 min; 5 min para 15 min), prevê o fechamento daqui a N velas e decide a cada vela fechada.
+**Duração:** por ticks (horizonte da IA) ou por tempo: 1, 2, 3, 5, 10 ou 15 minutos. Por tempo, a IA usa um previsor separado sobre velas (1 min até 10 min; 5 min para 15 min) e prevê o fechamento daqui a N velas. Ela aprende a cada vela fechada, mas reavalia a cada 5 segundos usando a vela ainda em formação, então o robô pode entrar a qualquer momento.
 
 **No gráfico real:** setas nas entradas do robô (SOBE/DESCE e valor), bolinha verde/vermelha na saída com o resultado, e linha tracejada no preço de entrada da operação em aberto.
 

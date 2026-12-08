@@ -91,6 +91,7 @@ class Predictor:
         self.highs = deque(self.highs, maxlen=self.max_ticks)
         self.lows = deque(self.lows, maxlen=self.max_ticks)
         self.context: dict = {}
+        self.live: dict | None = None  # última previsão provisória (vela em formação)
 
     # ---- estado salvo no banco ----
     def state(self) -> dict:
@@ -125,6 +126,27 @@ class Predictor:
         if pred is not None:
             self.pending.append(Pending(self.count, float(quote), pred["probs"], pred["p_up"], pred["features"], int(epoch)))
             self.last = pred
+        return pred
+
+    def peek(self, epoch: int, quote: float, ohlc: tuple | None = None) -> dict | None:
+        """Previsão provisória com a vela ainda em formação, sem aprender nem guardar nada.
+        Usada na operação por tempo para reavaliar a cada poucos segundos, não só no fechamento."""
+        if self.epochs and int(epoch) <= self.epochs[-1]:
+            return self.live
+        series = (self.prices, self.epochs, self.opens, self.highs, self.lows)
+        o, h, l = ohlc if ohlc else (quote, quote, quote)
+        dropped = [s[0] if len(s) == s.maxlen else None for s in series]
+        for s, v in zip(series, (float(quote), int(epoch), float(o), float(h), float(l))):
+            s.append(v)
+        try:
+            pred = self._predict()
+        finally:
+            for s, d in zip(series, dropped):
+                s.pop()
+                if d is not None:
+                    s.appendleft(d)
+        if pred is not None:
+            self.live = pred
         return pred
 
     def warm_up(self, rows: list[tuple[int, float]], train_last: int = 1500) -> None:
@@ -220,6 +242,9 @@ class Predictor:
 
     def snapshot(self, recent: int = 300) -> dict:
         pred = self.last or {}
+        live = self.live if self.live and self.live.get("epoch", 0) > pred.get("epoch", 0) else None
+        if live:
+            pred = live
         methods = [{"id": m, "label": label, "group": M.METHODS[m][1], "p_up": (pred.get("probs") or {}).get(m),
                     "weight": self.weights[m], **self.scores[m].view()} for m, label in METHODS.items()]
         p_up = pred.get("p_up")
@@ -239,6 +264,8 @@ class Predictor:
             "timeframe": "velas" if self.bars_mode else "ticks",
             "ensemble": self.scores["conjunto"].view(),
             "digits": self.digits(),
-            "recent": [{"epoch": e, "quote": q} for e, q in list(zip(self.epochs, self.prices))[-recent:]],
+            "recent": [{"epoch": e, "quote": q} for e, q in list(zip(self.epochs, self.prices))[-recent:]]
+                      + ([{"epoch": live["epoch"], "quote": live["price"]}] if live else []),
+            "live": bool(live),
             "results": list(self.results)[-120:],
         }

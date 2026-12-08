@@ -112,7 +112,9 @@ async def predict(symbol: str, request: Request, recent: int = 300, duration: in
             raise HTTPException(400, "Duração inválida")
         if engine.predictor(symbol) is None:  # motor ainda carregando o ativo
             return {"symbol": symbol, "ready": False, "engine": engine.status()["state"], "trader": engine.trader.status()}
-        pred = await engine.ensure_time_predictor(*engine.time_key(symbol, duration))
+        key = engine.time_key(symbol, duration)
+        engine.mark_watched(key)
+        pred = await engine.ensure_time_predictor(*key)
     else:
         pred = engine.predictor(symbol)
     if pred is None:

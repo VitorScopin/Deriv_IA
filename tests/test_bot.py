@@ -103,3 +103,27 @@ def test_engine_collects_and_syncs():
     assert candles[1]["epoch"] == 120 and candles[1]["close"] == 1.3
     assert s.recent_trades()[0]["profit"] == -1
     assert not any("buy" in p for p in FakeWS.instances[0].sent)
+
+
+def test_engine_reevaluates_time_mode_with_forming_candle(monkeypatch):
+    import bot.engine as eng_mod
+    from bot.predict import Predictor
+
+    monkeypatch.setattr(eng_mod, "PEEK_SECONDS", 0.0)
+    s = Storage(":memory:")
+    e = Engine(Settings(symbols=["R_100"]), s)
+    key = ("R_100", 60, 5)
+    rng = __import__("random").Random(2)
+    rows, price = [], 100.0
+    for i in range(300):
+        price *= 1 + rng.gauss(0, 0.001)
+        rows.append((i * 60, price, (price, price * 1.001, price * 0.999)))
+    tp = Predictor("R_100", horizon=5, window=12, bars_mode=True)
+    tp.warm_up(rows, 50)
+    e.time_predictors[key] = tp
+    calls = []
+    e.trader._pred_key = key
+    e.trader.on_prediction = lambda sym, p, k=None: calls.append((k, p["epoch"]))
+    for i in range(3):  # 3 ticks dentro da mesma vela em formação
+        e._on_message({"msg_type": "tick", "tick": {"symbol": "R_100", "epoch": 300 * 60 + i * 2, "quote": price}})
+    assert len(calls) >= 1 and all(k == key for k, _ in calls)
