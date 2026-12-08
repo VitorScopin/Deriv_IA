@@ -69,6 +69,12 @@ Ideias estudadas em projetos abertos de IA para trading e reescritas do zero aqu
 - **Calibração de Platt** da probabilidade, usada no teste de empate do payout.
 - **Backtest** com o histórico salvo, como em freqtrade, pybroker e Qlib: aba Relatório > Rodar backtest (`POST /api/backtest`).
 
+- **Detector de mudança de comportamento** (ADWIN), como no [online-ml/river](https://github.com/online-ml/river) (BSD-3): quando o acerto da IA muda de nível, os pesos voltam meio caminho ao equilíbrio e os perfis Conservador e Moderado esperam a IA reaprender.
+- **Regime de volatilidade calmo/agitado** por modelo oculto de Markov, ideia do [hmmlearn](https://github.com/hmmlearn/hmmlearn) (BSD-3), usado na meta-rotulagem.
+- **Métricas de risco** como no [empyrical](https://github.com/quantopian/empyrical)/[pyfolio](https://github.com/quantopian/pyfolio) (Apache-2.0): fator de lucro, expectativa, perdas seguidas e critério de Kelly, no relatório e no backtest.
+- **Chance de ser sorte e validação em blocos**, ideia de [eslazarev/purged-cross-validation](https://github.com/eslazarev/purged-cross-validation) (MIT) e de Bailey & López de Prado: teste binomial contra o empate do payout e resultado separado em 4 blocos de tempo.
+- **Teste de aleatoriedade dos dígitos** (qui-quadrado) na aba Dígitos, útil para os contratos de dígitos do [binary-com/binary-bot](https://github.com/binary-com/binary-bot) (MIT).
+
 Aviso honesto: índices sintéticos da Deriv são gerados aleatoriamente, e estudos como o [dukepsk-lab/OPX](https://github.com/dukepsk-lab/OPX) concluem que IA não vence opções binárias de 1 minuto. Esses recursos servem para o robô **evitar** entradas ruins, não para garantir lucro. Use a conta demo.
 
 ## Motor do robô (etapa 1)

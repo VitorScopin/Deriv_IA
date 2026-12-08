@@ -10,6 +10,7 @@ import time
 from types import SimpleNamespace
 
 from .predict.predictor import Predictor
+from .risk import metrics
 from .trader import PROFILES, Trader, TraderConfig
 
 
@@ -78,6 +79,7 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
         "profit": round(profit, 2), "max_drawdown": round(max_dd, 2), "signals": signals,
         "ensemble_accuracy": ens["accuracy"], "predictions": ens["total"],
         "price_stats": pred.price_stats(),
+        "risk": metrics([t["profit"] for t in trades], [stake] * len(trades), breakeven=breakeven),
         "skipped": dict(sorted(skipped.items(), key=lambda kv: -kv[1])[:6]),
         "equity": _equity(trades),
         "last_trades": [{k: v for k, v in t.items() if k != "index"} for t in trades[-30:]],

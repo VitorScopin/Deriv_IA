@@ -19,11 +19,13 @@ import numpy as np
 
 from . import indicators as ind
 from . import methods as M
+from .drift import Adwin
+from .regime_hmm import VolHMM
 from .trees import TreeModel
 
 METHODS = {k: v[0] for k, v in M.METHODS.items()}
 N_FEATURES = M.N_FEATURES
-N_META = 8  # viés + 7 características da meta-rotulagem
+N_META = 9  # viés + 8 características da meta-rotulagem
 NORMAL = NormalDist()
 
 
@@ -113,6 +115,10 @@ class Predictor:
         self.platt = [1.0, 0.0]  # calibração: p_cal = sigmoid(a * logit(p) + b)
         self.meta_coef = [0.0] * N_META  # meta-rotulagem: chance de o conjunto acertar
         self.meta_n = 0
+        self.drift = Adwin()  # mudança de comportamento no acerto do conjunto (ADWIN, como no river)
+        self.last_drift: int | None = None  # previsão conferida em que a última mudança foi detectada
+        self.resolved = 0
+        self.hmm = VolHMM()  # regime de volatilidade calmo/agitado (HMM, como no hmmlearn)
 
     # ---- estado salvo no banco ----
     def state(self) -> dict:
@@ -232,8 +238,13 @@ class Predictor:
         tree_x = list(f) + list(a.get("factors") or [])
         p_tree, di, ood = self.tree.predict(tree_x)
         probs["arvores"] = _clip(p_tree)
+        p_agit = self.hmm.update(np.diff(np.log(x[-2000:])))
+        since_drift = None if self.last_drift is None else self.resolved - self.last_drift
         self.context = {**self.context, "di": None if di is None else round(di, 2), "fora_do_padrao": ood,
-                        "arvores_treinos": self.tree.trainings}
+                        "arvores_treinos": self.tree.trainings,
+                        "volatilidade": None if p_agit is None else ("agitado" if p_agit >= 0.5 else "calmo"),
+                        "p_agitado": None if p_agit is None else round(p_agit, 2),
+                        "mudancas": self.drift.changes, "desde_mudanca": since_drift}
         pat = (None, None, a["neighbors"]) if a["neighbors"] else None
         total_w = sum(self.weights.values()) or 1.0
         p_up = _clip(sum(self.weights[m] * probs[m] for m in METHODS) / total_w, 0.01, 0.99)
@@ -245,12 +256,14 @@ class Predictor:
         an = a.get("analogs")
         an_c = ((an["p_up"] - 0.5) * 2 * side) if an else 0.0
         meta_x = [1.0, abs(p_up - 0.5) * 4, agree, an_c, float(self.context.get("strength", 0.0)),
-                  0.0 if di is None else min(3.0, di) - 1.0, 1.0 if ood else 0.0, (probs["arvores"] - 0.5) * 2 * side]
+                  0.0 if di is None else min(3.0, di) - 1.0, 1.0 if ood else 0.0, (probs["arvores"] - 0.5) * 2 * side,
+                  0.0 if p_agit is None else p_agit - 0.5]
         meta = _clip(_sigmoid(sum(c * v for c, v in zip(self.meta_coef, meta_x))), 0.01, 0.99)
         price = float(x[-1])
         fc = self._forecast_path(price, p_up, sigma, a.get("analogs"), a.get("stats_paths"))
         return {"symbol": self.symbol, "epoch": int(self.epochs[-1]), "price": price, "horizon": self.horizon,
                 "p_up": p_up, "p_cal": p_cal, "meta": meta, "meta_ready": self.meta_n >= 100, "ood": ood, "di": di,
+                "since_drift": since_drift,
                 "probs": probs, "features": f, "sigma": sigma, **fc,
                 "neighbors": pat[2] if pat else 0, "_tree_x": tree_x, "_meta_x": meta_x}
 
@@ -346,6 +359,12 @@ class Predictor:
                 self.meta_n += 1
             if p.tree_x is not None:
                 self.tree.add(p.tree_x, up)
+            self.resolved += 1
+            if self.drift.add(float((p.ensemble >= 0.5) == up)):
+                # o mercado mudou: os pesos voltam meio caminho para o equilíbrio e reaprendem
+                self.last_drift = self.resolved
+                n = len(self.weights)
+                self.weights = {m: 0.5 * w + 0.5 / n for m, w in self.weights.items()}
             # regressão logística: um passo de gradiente
             err = float(up) - p.probs["aprendizado"]
             self.coef[0] += self.lr * err
@@ -362,7 +381,8 @@ class Predictor:
         for q in last:
             counts[int(round(q * 10 ** self.pip_size)) % 10] += 1
         total = sum(counts) or 1
-        return {"freq": [c / total for c in counts], "total": len(last),
+        from ..risk import digit_test
+        return {"freq": [c / total for c in counts], "total": len(last), "test": digit_test(counts),
                 "last": int(round(last[-1] * 10 ** self.pip_size)) % 10 if last else None}
 
     def snapshot(self, recent: int = 300) -> dict:

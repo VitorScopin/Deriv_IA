@@ -105,6 +105,7 @@ export const layout=`
 
    <div class="tab-pane" data-pane="digitos">
     <div id="digits" class="digits"></div>
+    <p id="digitTest" class="hint"></p>
     <p class="hint">Frequência do último dígito nos últimos 1000 ticks. Num mercado justo, cada dígito fica perto de 10%.</p>
    </div>
 

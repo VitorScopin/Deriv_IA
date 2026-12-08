@@ -10,8 +10,11 @@ import asyncio
 from collections import deque
 import logging
 import time
+
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
+
+from .risk import metrics
 
 if TYPE_CHECKING:
     from .engine import Engine
@@ -35,6 +38,7 @@ class Profile:
     max_stake_mult: float  # valor pode crescer até isto x base quando a confiança é alta
     min_meta: float = 0.0  # chance mínima, pela meta-rotulagem, de o conjunto acertar (0 = não exige)
     skip_ood: bool = False  # não opera quando o mercado está fora do padrão do treino (índice de dissimilaridade)
+    drift_wait: int = 0  # previsões conferidas de espera depois que o detector acusa mudança de comportamento
 
 
 PROFILES = {
@@ -44,10 +48,10 @@ PROFILES = {
                 "Só entra nos 5% de sinais mais fortes, e só se a chance prevista e o acerto já comprovado da IA "
                 "superarem o ponto de empate do payout, a meta-rotulagem confirmar e o mercado estiver dentro do padrão. "
                 "Pode ficar muito tempo sem operar.",
-                0.95, True, 0.0, 300, 0.0, 5, 3, 20, 1.0, 0.55, True),
+                0.95, True, 0.0, 300, 0.0, 5, 3, 20, 1.0, 0.55, True, 100),
         Profile("moderado", "Moderado", "Entra nos 15% de sinais mais fortes da IA, quando a meta-rotulagem não desaconselha "
                 "e o mercado está dentro do padrão.",
-                0.85, False, 0.0, 150, 0.0, 10, 5, 8, 1.0, 0.5, True),
+                0.85, False, 0.0, 150, 0.0, 10, 5, 8, 1.0, 0.5, True, 40),
         Profile("agressivo", "Agressivo", "Entra nos 35% de sinais mais fortes e aumenta o valor (até 2x) nos mais fortes. Opera bastante, mais risco.",
                 0.65, False, 0.0, 50, 0.0, 20, 8, 3, 2.0),
     )
@@ -216,6 +220,8 @@ class Trader:
                 "avg_confidence": (sum(x["p"] for x in h) / len(h)) if h else None,
                 "by_direction": by_dir,
                 "target_reached": s.profit >= cfg.target,
+                "risk": metrics(profits, [x["stake"] for x in h],
+                                breakeven=(sum(x["stake"] / x["payout"] for x in h if x.get("payout")) / len(h)) if h and all(x.get("payout") for x in h) else None),
             },
             "trades": h,
             "log": s.log,
@@ -299,6 +305,10 @@ class Trader:
             return None
         if strength <= 0 or strength < need:
             sig["reason"] = f"Sinal {p:.1%} ainda fraco: precisa de {0.5 + need:.1%} ou mais"
+            return None
+        sd = pred.get("since_drift")
+        if prof.drift_wait and sd is not None and sd < prof.drift_wait:
+            sig["reason"] = f"O comportamento do mercado mudou há pouco: reaprendendo ({sd}/{prof.drift_wait})"
             return None
         if prof.skip_ood and pred.get("ood"):
             sig["reason"] = "Mercado fora do padrão do que a IA já viu (índice de dissimilaridade alto)"
