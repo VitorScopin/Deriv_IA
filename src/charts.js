@@ -1,12 +1,12 @@
 import {createChart,LineSeries,AreaSeries,CandlestickSeries,LineStyle,ColorType,createSeriesMarkers} from 'lightweight-charts';
 
-const C={bg:'#0d1522',grid:'#1a2636',text:'#8fa1b8',real:'#4fd1c5',pred:'#f6c453',band:'rgba(246,196,83,.55)',up:'#34d399',down:'#f87171'};
+const C={bg:'rgba(0,0,0,0)',grid:'rgba(255,255,255,.04)',text:'#6f7a8a',real:'#4c8dff',pred:'#f0b90b',band:'rgba(240,185,11,.55)',up:'#0ecb81',down:'#f6465d'};
 const fmtTime=t=>new Date(t*1000).toLocaleTimeString('pt-BR');
 function base(el){
- const chart=createChart(el,{autoSize:true,layout:{background:{type:ColorType.Solid,color:C.bg},textColor:C.text,fontFamily:'Inter,system-ui,sans-serif',attributionLogo:false},
+ const chart=createChart(el,{autoSize:true,layout:{background:{type:ColorType.Solid,color:C.bg},textColor:C.text,fontFamily:'"JetBrains Mono",ui-monospace,monospace',fontSize:11,attributionLogo:false},
   grid:{vertLines:{color:C.grid},horzLines:{color:C.grid}},rightPriceScale:{borderColor:C.grid},
   timeScale:{borderColor:C.grid,timeVisible:true,secondsVisible:true,rightOffset:4,tickMarkFormatter:t=>fmtTime(t).slice(0,5)},
-  localization:{timeFormatter:fmtTime,locale:'pt-BR'},crosshair:{mode:0}});
+  localization:{timeFormatter:fmtTime,locale:'pt-BR'},crosshair:{mode:0,vertLine:{color:'rgba(240,185,11,.35)',labelBackgroundColor:'#1b222d'},horzLine:{color:'rgba(240,185,11,.35)',labelBackgroundColor:'#1b222d'}}});
  return chart;
 }
 // pontos com tempo estritamente crescente (exigência da biblioteca)
@@ -14,7 +14,7 @@ const clean=rows=>{const out=[];for(const r of rows){if(!out.length||r.time>out.
 
 export function realChart(el){
  const chart=base(el);
- const line=chart.addSeries(AreaSeries,{lineColor:C.real,topColor:'rgba(79,209,197,.28)',bottomColor:'rgba(79,209,197,0)',lineWidth:2,priceLineColor:C.real});
+ const line=chart.addSeries(AreaSeries,{lineColor:C.real,topColor:'rgba(76,141,255,.22)',bottomColor:'rgba(76,141,255,0)',lineWidth:2,priceLineColor:C.real});
  const candles=chart.addSeries(CandlestickSeries,{upColor:C.up,downColor:C.down,borderVisible:false,wickUpColor:C.up,wickDownColor:C.down,visible:false});
  let last=0,lastCandle=0,times=[],ctimes=[],entryLines=[];
  const lineMarks=createSeriesMarkers(line,[]),candleMarks=createSeriesMarkers(candles,[]);
@@ -23,11 +23,11 @@ export function realChart(el){
  function drawTrades(){
   for(const [s,l] of entryLines)s.removePriceLine(l);entryLines=[];
   const build=(arr,g)=>{const m=[];const f=t=>g?Math.floor(t/g)*g:t;
-   for(const x of trades){if(x.entry_epoch==null)continue;const up=x.direction==='CALL';const te=snap(arr,f(x.entry_epoch));if(te!=null)m.push({time:te,position:up?'belowBar':'aboveBar',shape:up?'arrowUp':'arrowDown',color:up?'#60a5fa':'#c084fc',text:(up?'SOBE ':'DESCE ')+x.stake});
+   for(const x of trades){if(x.entry_epoch==null)continue;const up=x.direction==='CALL';const te=snap(arr,f(x.entry_epoch));if(te!=null)m.push({time:te,position:up?'belowBar':'aboveBar',shape:up?'arrowUp':'arrowDown',color:'#a78bfa',text:(up?'▲ ':'▼ ')+x.stake});
     if(x.profit!=null&&x.exit_epoch!=null){const tx=snap(arr,f(x.exit_epoch));if(tx!=null)m.push({time:tx,position:'inBar',shape:'circle',color:x.profit>0?C.up:C.down,text:(x.profit>0?'+':'')+Number(x.profit).toFixed(2)})}}
    return m.sort((a,b)=>a.time-b.time)};
   lineMarks.setMarkers(build(times,0));candleMarks.setMarkers(build(ctimes,60));
-  if(open?.entry_spot!=null)for(const s of [line,candles]){const up=open.type==='CALL';entryLines.push([s,s.createPriceLine({price:Number(open.entry_spot),color:up?'#60a5fa':'#c084fc',lineWidth:2,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:'Robô '+(up?'SOBE':'DESCE')+' em aberto'})])}
+  if(open?.entry_spot!=null)for(const s of [line,candles]){const up=open.type==='CALL';entryLines.push([s,s.createPriceLine({price:Number(open.entry_spot),color:'#a78bfa',lineWidth:2,lineStyle:LineStyle.Dashed,axisLabelVisible:true,title:'Robô '+(up?'SOBE':'DESCE')+' em aberto'})])}
  }
  return {
   setTrades(list,openContract){const key=JSON.stringify([list.map(x=>[x.contract_id,x.profit]),openContract?.contract_id]);if(key===this._k)return;this._k=key;trades=list||[];open=openContract;drawTrades()},

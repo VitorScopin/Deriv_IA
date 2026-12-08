@@ -1,67 +1,141 @@
+const ic={
+ gear:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>',
+ close:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+ bolt:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>',
+};
 export const layout=`
-<aside>
- <div class="brand"><span class="logo">◆</span> DERIV<b>IA</b><small>Robô com previsão em tempo real</small></div>
- <nav><a href="#painel" class="active">Painel</a><a href="#robo">Robô</a><a href="#relatorio">Relatório</a><a href="#ia">Métodos da IA</a><a href="#negociar">Negociar</a><a href="#carteira">Carteira</a><a href="#settings">Configurações</a></nav>
- <div class="aside-foot"><a href="https://app.deriv.com/" target="_blank" rel="noopener noreferrer">Deriv Trader ↗</a><small>Ferramenta independente, sem vínculo oficial. Perdas são possíveis; nenhum retorno é garantido. Use a conta demo.</small></div>
-</aside>
-<main>
+<div class="shell">
  <header class="topbar">
-  <div><div class="eyebrow">CENTRAL DE NEGOCIAÇÃO</div><h1>Painel</h1></div>
-  <div class="connection">
-   <label class="compact">Ativo<select id="symbol" disabled></select></label>
-   <label class="compact">Ambiente<select id="mode"><option value="public">Mercado público</option><option value="demo">Demonstrativo</option><option value="real">REAL (capital em risco)</option></select></label>
-   <button id="connect">Conectar</button><button id="disconnect" class="secondary">Desconectar</button>
-   <span id="status" class="pill">Offline</span>
+  <div class="brand"><span class="mark">${ic.bolt}</span><div><b>DERIV<em>IA</em></b><small>Trading Intelligence</small></div></div>
+  <div class="instrument">
+   <select id="symbol" disabled aria-label="Ativo"></select>
+   <div class="px"><strong id="quote" class="num">—</strong><span id="quoteChg" class="num chg">—</span></div>
+   <div class="kv"><span>Horário</span><b id="marketTime" class="num">—</b></div>
   </div>
+  <div class="kv sig"><span>Sinal da IA</span><b id="signal">—</b></div>
+  <div class="spacer"></div>
+  <div class="kv"><span>Saldo</span><b id="balance" class="num">—</b></div>
+  <div class="kv"><span id="environment">Público</span><b id="account">Sem conta</b></div>
+  <div class="conn">
+   <select id="mode" aria-label="Ambiente"><option value="public">Mercado público</option><option value="demo">Conta demo</option><option value="real">Conta REAL</option></select>
+   <button id="connect" class="btn primary">Conectar</button><button id="disconnect" class="btn ghost">Sair</button>
+   <span id="status" class="status">Offline</span>
+  </div>
+  <button id="openSettings" class="icon-btn" title="Configurações">${ic.gear}</button>
  </header>
- <div id="notice" role="status">Selecione o ambiente e conecte. Nenhuma ordem é automática.</div>
+ <div id="notice" class="notice" role="status">Selecione o ambiente e conecte. Nenhuma ordem é automática sem você iniciar o robô.</div>
 
- <section id="painel">
-  <div class="metrics">
-   <article><span>AMBIENTE</span><strong id="environment">Público</strong><small id="account">Sem conta</small></article>
-   <article><span>SALDO</span><strong id="balance">—</strong><small>Informado pela Deriv</small></article>
-   <article><span>COTAÇÃO</span><strong id="quote">—</strong><small id="marketTime">Sem dados</small></article>
-   <article class="signal"><span>SINAL DA IA</span><strong id="signal">—</strong><small id="signalInfo">Aguardando o motor</small></article>
-  </div>
-  <div class="charts">
-   <article class="chart-card"><div class="card-head"><h2>Gráfico real</h2><div class="seg"><button data-view="ticks" class="on">Ticks</button><button data-view="candles">Velas 1m</button></div></div><div id="realChart" class="chart"></div><p class="muted">Dados oficiais da Deriv, ao vivo. <span class="k-trade">▲▼</span> entradas do robô <span class="ok">●</span> ganho <span class="bad">●</span> perda</p></article>
-   <article class="chart-card"><div class="card-head"><h2>Previsão da IA</h2><div class="seg" id="predTf"><button data-d="0" class="on">Ticks</button><button data-d="1">1m</button><button data-d="5">5m</button><button data-d="15">15m</button></div><span id="predState" class="pill small">Aguardando</span></div><div id="predChart" class="chart"></div><p class="muted"><i class="key k-real"></i>preço real <i class="key k-pred"></i>caminho previsto (verde sobe, vermelho desce) <i class="key k-band"></i>faixa de 95% <span class="ok">▲▼</span> acerto <span class="bad">▲▼</span> erro</p></article>
-  </div>
- </section>
+ <main class="workspace">
+  <section class="panel chart-panel">
+   <div class="panel-head"><h2>Mercado</h2><span class="tag">Ao vivo</span><div class="spacer"></div><div class="seg"><button data-view="ticks" class="on">Ticks</button><button data-view="candles">Velas 1m</button></div></div>
+   <div id="realChart" class="chart"></div>
+   <div class="legend"><span><i class="sw sw-real"></i>Preço</span><span><i class="sw sw-entry"></i>Entrada do robô</span><span><i class="dot up"></i>Ganho</span><span><i class="dot down"></i>Perda</span></div>
+  </section>
 
- <section id="robo"><article class="robot"><div class="card-head"><h2>Robô automático</h2><span id="botState" class="pill small">Parado</span></div>
-  <div class="robot-grid">
-   <form id="botForm" autocomplete="off">
-    <label>Perfil<select id="botProfile"><option value="conservador">Conservador</option><option value="moderado" selected>Moderado</option><option value="agressivo">Agressivo</option></select></label>
-    <small id="botProfileInfo"></small>
-    <div class="inline"><label>Valor base<input id="botStake" type="number" min="0.35" step="0.01" value="1"></label><label>Meta de lucro<input id="botTarget" type="number" min="0.01" step="0.01" value="10"></label></div>
-    <div class="inline"><label>Stop de perda<input id="botStop" type="number" min="0" step="0.01" placeholder="automático"></label><label>Conta<select id="botMode"><option value="demo">Demo</option><option value="real">REAL</option></select></label></div>
-    <label>Duração de cada operação<select id="botDuration"><option value="0">Ticks (horizonte da IA)</option><option value="1">1 minuto</option><option value="2">2 minutos</option><option value="3">3 minutos</option><option value="5">5 minutos</option><option value="10">10 minutos</option><option value="15">15 minutos</option></select></label>
-    <button id="botStart" type="submit" class="big">▶ Iniciar robô</button><button id="botStopBtn" type="button" class="big danger" hidden>■ Parar robô</button>
-    <small>Opera Sobe/Desce no ativo selecionado. Por tempo, a IA prevê com velas e decide a cada vela fechada. Uma operação por vez, com valor fixo (sem martingale). Para sozinho na meta, no stop ou após perdas seguidas.</small>
+  <section class="panel chart-panel">
+   <div class="panel-head"><h2>Previsão da IA</h2><span id="predState" class="tag">Aguardando</span><div class="spacer"></div><div class="seg" id="predTf"><button data-d="0" class="on">Ticks</button><button data-d="1">1m</button><button data-d="5">5m</button><button data-d="15">15m</button></div></div>
+   <div id="predChart" class="chart"></div>
+   <div class="legend"><span><i class="sw sw-real"></i>Preço</span><span><i class="sw sw-pred"></i>Caminho previsto</span><span><i class="sw sw-band"></i>Faixa 95%</span><span><i class="dot up"></i>Acertou</span><span><i class="dot down"></i>Errou</span></div>
+  </section>
+
+  <aside class="side">
+   <section class="panel" id="robo">
+    <div class="panel-head"><h2>Robô automático</h2><div class="spacer"></div><span id="botState" class="pill">Parado</span></div>
+    <form id="botForm" class="panel-body" autocomplete="off">
+     <div class="profiles" role="radiogroup"><label><input type="radio" name="prof" value="conservador"><span>Conservador</span></label><label><input type="radio" name="prof" value="moderado" checked><span>Moderado</span></label><label><input type="radio" name="prof" value="agressivo"><span>Agressivo</span></label></div>
+     <select id="botProfile" hidden><option value="conservador">Conservador</option><option value="moderado" selected>Moderado</option><option value="agressivo">Agressivo</option></select>
+     <p id="botProfileInfo" class="hint"></p>
+     <div class="fields">
+      <label class="field"><span>Valor base</span><input id="botStake" class="num" type="number" min="0.35" step="0.01" value="1"></label>
+      <label class="field"><span>Meta de lucro</span><input id="botTarget" class="num" type="number" min="0.01" step="0.01" value="10"></label>
+      <label class="field"><span>Stop de perda</span><input id="botStop" class="num" type="number" min="0" step="0.01" placeholder="auto"></label>
+      <label class="field"><span>Duração</span><select id="botDuration"><option value="0">Ticks (IA)</option><option value="1">1 min</option><option value="2">2 min</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option></select></label>
+     </div>
+     <div class="acct" role="radiogroup"><label><input type="radio" name="acct" value="demo" checked><span>Demo</span></label><label class="real"><input type="radio" name="acct" value="real"><span>Real</span></label></div>
+     <select id="botMode" hidden><option value="demo">Demo</option><option value="real">REAL</option></select>
+     <button id="botStart" type="submit" class="btn go">Iniciar robô</button><button id="botStopBtn" type="button" class="btn stop" hidden>Parar robô</button>
+    </form>
+    <div class="session">
+     <div class="stat big"><span>Resultado da sessão</span><strong id="botProfit" class="num">0.00</strong></div>
+     <div class="meter"><div class="meter-bar"><i id="botBar"></i></div><div class="meter-l"><span>Meta</span><b id="botProgress" class="num">—</b></div></div>
+     <div class="stats3"><div class="stat"><span>Operações</span><strong id="botTrades" class="num">0</strong></div><div class="stat"><span>Acertos</span><strong id="botWins" class="num">—</strong></div><div class="stat"><span>Aberta</span><strong id="botOpenShort" class="num">—</strong></div></div>
+     <p id="botOpen" class="hint"></p>
+     <div class="bot-signal"><span>Sinal agora</span><strong id="botSignal">—</strong><small id="botWhy">Inicie o robô para ver por que ele entra ou espera.</small></div>
+    </div>
+   </section>
+
+   <section class="panel">
+    <div class="panel-head"><h2>Consenso da IA</h2><div class="spacer"></div><span id="ensembleAcc" class="tag">—</span></div>
+    <div class="panel-body">
+     <div class="gauge"><div class="gauge-bar"><div id="gaugeFill"></div><i class="mid"></i></div><div class="gauge-labels"><span>Desce</span><b id="gaugeText" class="num">50%</b><span>Sobe</span></div></div>
+     <p id="signalInfo" class="hint">Aguardando o motor</p>
+    </div>
+   </section>
+
+   <section class="panel log-panel">
+    <div class="panel-head"><h2>Registro do robô</h2></div>
+    <ol id="botLog" class="log"></ol>
+   </section>
+  </aside>
+
+  <section class="panel dock">
+   <div class="tabs" role="tablist"><button class="tab on" data-tab="relatorio">Relatório da sessão</button><button class="tab" data-tab="ia">Métodos da IA</button><button class="tab" data-tab="digitos">Dígitos</button><button class="tab" data-tab="negociar">Operação manual</button><button class="tab" data-tab="carteira">Carteira</button></div>
+
+   <div class="tab-pane on" data-pane="relatorio" id="relatorio">
+    <div class="pane-tools"><select id="repSelect"></select><button id="repCsv" class="btn ghost sm">Baixar CSV</button><button id="repPrint" class="btn ghost sm">Imprimir / PDF</button></div>
+    <p id="repHead" class="hint">Nenhuma sessão ainda.</p>
+    <div id="repTiles" class="tiles"></div>
+    <div class="table-wrap"><table id="repTable"><thead><tr><th>#</th><th>Entrada</th><th>Direção</th><th>Duração</th><th class="r">Valor</th><th class="r">IA</th><th class="r">Preço entrada</th><th>Saída</th><th class="r">Preço saída</th><th class="r">Resultado</th><th class="r">Acumulado</th></tr></thead><tbody></tbody></table></div>
+   </div>
+
+   <div class="tab-pane" data-pane="ia" id="ia">
+    <div id="context" class="context"></div>
+    <div id="methods" class="methods"></div>
+    <p class="hint">20 métodos em 5 grupos. Cada um dá a chance de alta ao fim do prazo escolhido (ticks ou minutos); os períodos se ajustam ao prazo e o regime do mercado reforça os métodos de tendência ou de reversão. Os pesos mudam sozinhos conforme o acerto. Em índices sintéticos, perto de 50% é o esperado.</p>
+   </div>
+
+   <div class="tab-pane" data-pane="digitos">
+    <div id="digits" class="digits"></div>
+    <p class="hint">Frequência do último dígito nos últimos 1000 ticks. Num mercado justo, cada dígito fica perto de 10%.</p>
+   </div>
+
+   <div class="tab-pane" data-pane="negociar" id="negociar">
+    <div class="manual">
+     <div class="fields">
+      <label class="field"><span>Contrato</span><select id="contract" disabled></select></label>
+      <label class="field"><span>Valor</span><input id="amount" class="num" type="number" min="0.01" step="0.01" value="1"></label>
+      <label class="field"><span>Base</span><select id="basis"><option value="stake">Stake</option><option value="payout">Payout</option></select></label>
+      <label class="field"><span>Duração</span><input id="duration" class="num" type="number" min="1" value="5"></label>
+      <label class="field"><span>Unidade</span><select id="unit"><option value="t">Ticks</option><option value="s">Segundos</option><option value="m">Minutos</option><option value="h">Horas</option><option value="d">Dias</option></select></label>
+     </div>
+     <details><summary>Parâmetros avançados</summary><p class="hint">JSON opcional: barrier, barrier2, multiplier, growth_rate, limit_order, cancellation, date_expiry.</p><textarea id="extra" rows="3">{}</textarea><pre id="metadata"></pre></details>
+     <div class="row"><button id="propose" class="btn ghost" disabled>Solicitar cotação</button><button id="buy" class="btn primary" disabled>Confirmar compra</button></div>
+     <div id="proposal" class="quote-box">Nenhuma proposta</div>
+    </div>
+   </div>
+
+   <div class="tab-pane" data-pane="carteira" id="carteira">
+    <div class="pane-tools"><button id="portfolio" class="btn ghost sm" disabled>Posições</button><button id="profit" class="btn ghost sm" disabled>Lucros / perdas</button><button id="statement" class="btn ghost sm" disabled>Extrato</button></div>
+    <div id="positionsList" class="hint">Conecte uma conta.</div><pre id="history"></pre>
+   </div>
+  </section>
+ </main>
+
+ <footer class="statusbar"><span>DERIV IA · ferramenta independente, sem vínculo oficial com a Deriv</span><span>Negociar envolve risco de perda. Nenhum retorno é garantido. Use a conta demo.</span><a href="https://app.deriv.com/" target="_blank" rel="noopener noreferrer">Abrir Deriv Trader ↗</a></footer>
+
+ <div id="drawer" class="drawer" hidden>
+  <div class="drawer-card" id="settings">
+   <div class="panel-head"><h2>Configurações da Deriv</h2><div class="spacer"></div><button id="closeSettings" class="icon-btn" title="Fechar">${ic.close}</button></div>
+   <form id="configForm" class="panel-body" autocomplete="off">
+    <p class="hint">Crie o App ID e o token (PAT) no portal oficial de desenvolvedores da Deriv. O app descobre sozinho qual conta é demo e qual é real. Tudo fica só no arquivo .env do seu computador e o token nunca volta inteiro para a tela. Deixe o token em branco para manter o atual.</p>
+    <label class="field"><span>App ID</span><input id="cfgApp" maxlength="64"></label>
+    <label class="field"><span>Token</span><input id="cfgToken" type="password" maxlength="512" autocomplete="new-password"></label>
+    <button id="cfgSave" type="submit" class="btn primary wide">Salvar e detectar contas</button>
+    <p id="cfgStatus" class="hint"></p>
+    <label class="field"><span>Conta demo</span><select id="cfgDemo"></select></label>
+    <label class="field"><span>Conta real</span><select id="cfgReal"></select></label>
+    <details><summary>Modo real (capital em risco)</summary><label class="field"><span>Teto por ordem</span><input id="cfgMax" class="num" type="number" min="0" step="0.01" value="0"></label><label class="check"><input id="cfgEnableReal" type="checkbox"> Habilitar modo real</label></details>
    </form>
-   <div class="robot-stats"><div><span>RESULTADO</span><strong id="botProfit">0,00</strong></div><div><span>OPERAÇÕES</span><strong id="botTrades">0</strong></div><div><span>ACERTOS</span><strong id="botWins">—</strong></div><div><span>META</span><strong id="botProgress">—</strong></div><div class="progress"><i id="botBar"></i></div><small id="botOpen"></small><div class="bot-signal"><span>SINAL AGORA</span><strong id="botSignal">—</strong><small id="botWhy">Inicie o robô para ver por que ele entra ou espera.</small></div></div>
-   <div class="robot-log"><span>REGISTRO</span><ol id="botLog"></ol></div>
-  </div></article></section>
-
- <section id="relatorio"><article><div class="card-head"><h2>Relatório da sessão</h2><div class="row"><select id="repSelect" class="inline-select"></select><button id="repCsv" class="secondary">Baixar CSV</button><button id="repPrint" class="secondary">Imprimir / PDF</button></div></div>
-  <div id="repHead" class="muted">Nenhuma sessão ainda.</div>
-  <div id="repTiles" class="rep-tiles"></div>
-  <div class="table-wrap"><table id="repTable"><thead><tr><th>#</th><th>Entrada</th><th>Direção</th><th>Duração</th><th>Valor</th><th>IA</th><th>Preço entrada</th><th>Saída</th><th>Preço saída</th><th>Resultado</th><th>Acumulado</th></tr></thead><tbody></tbody></table></div>
- </article></section>
-
- <section id="ia" class="grid-2">
-  <article><div class="card-head"><h2>Como a IA está votando</h2><span id="ensembleAcc" class="pill small">—</span></div>
-   <div class="gauge"><div class="gauge-bar"><div id="gaugeFill"></div></div><div class="gauge-labels"><span>DESCE</span><span id="gaugeText">50%</span><span>SOBE</span></div></div>
-   <div id="context" class="context"></div><div id="methods" class="methods"></div>
-   <p class="muted">São 20 métodos em 5 grupos. Cada um dá a chance de o preço estar mais alto ao fim do prazo escolhido (ticks ou minutos); os períodos dos indicadores se ajustam a esse prazo e o regime do mercado (tendência ou lateral) reforça os métodos de tendência ou os de reversão. Os pesos mudam sozinhos: quem acerta mais ganha voz. O acerto é medido em previsões já conferidas. Em índices sintéticos, ficar perto de 50% é o esperado.</p></article>
-  <article><h2>Dígitos (últimos 1000 ticks)</h2><div id="digits" class="digits"></div><p class="muted">Frequência do último dígito, útil para contratos de dígitos. Um mercado justo fica perto de 10% em cada.</p></article>
- </section>
-
- <section id="negociar" class="grid-2">
-  <article><h2>Ticket de contrato</h2><label>Contrato<select id="contract" disabled></select></label><div class="inline"><label>Valor<input id="amount" type="number" min="0.01" step="0.01" value="1"></label><label>Base<select id="basis"><option value="stake">Stake</option><option value="payout">Payout</option></select></label></div><div class="inline"><label>Duração (opcional)<input id="duration" type="number" min="1" value="5"></label><label>Unidade<select id="unit"><option value="t">Ticks</option><option value="s">Segundos</option><option value="m">Minutos</option><option value="h">Horas</option><option value="d">Dias</option></select></label></div><details><summary>Parâmetros avançados</summary><p class="muted">JSON opcional: barrier, barrier2, multiplier, growth_rate, limit_order, cancellation, date_expiry. Deixe a duração vazia para contratos sem duração.</p><textarea id="extra" rows="4">{}</textarea><pre id="metadata"></pre></details><div class="row"><button id="propose" disabled>Solicitar cotação</button><button id="buy" disabled>Confirmar compra manual</button></div><div id="proposal">Nenhuma proposta</div></article>
-  <article id="carteira"><div class="card-head"><h2>Carteira e histórico</h2><div><button id="portfolio" class="secondary" disabled>Posições</button><button id="profit" class="secondary" disabled>Lucros / perdas</button><button id="statement" class="secondary" disabled>Extrato</button></div></div><div id="positionsList">Conecte uma conta.</div><pre id="history"></pre></article>
- </section>
-
- <section id="settings"><article><h2>Configurações da Deriv</h2><p class="muted">Crie o App ID e o token (PAT) no portal oficial de desenvolvedores da Deriv. Basta isso: o app descobre sozinho qual conta é demo e qual é real. Os dados ficam só no arquivo .env do seu computador e o token nunca volta inteiro para esta tela. Deixe o token em branco para manter o atual. Comece pela conta demo.</p><form id="configForm" autocomplete="off"><div class="inline"><label>App ID<input id="cfgApp" maxlength="64"></label><label>Token<input id="cfgToken" type="password" maxlength="512" autocomplete="new-password"></label></div><button id="cfgSave" type="submit">Salvar e detectar contas</button><span id="cfgStatus" class="muted"></span><div class="inline"><label>Conta demo<select id="cfgDemo"></select></label><label>Conta real<select id="cfgReal"></select></label></div><details><summary>Modo real (capital em risco)</summary><label>Teto por ordem no modo real<input id="cfgMax" type="number" min="0" step="0.01" value="0"></label><label class="check"><input id="cfgEnableReal" type="checkbox"> Habilitar modo real</label></details></form></article></section>
-</main>`;
+  </div>
+ </div>
+</div>`;

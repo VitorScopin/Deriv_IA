@@ -1,3 +1,5 @@
+import '@fontsource-variable/inter';
+import '@fontsource/jetbrains-mono/500.css';
 import './style.css';
 import {Client} from './client.js';
 import {layout} from './layout.js';
@@ -10,7 +12,7 @@ const err=e=>show('notice',e.message||String(e));
 const run=fn=>async(...a)=>{try{await fn(...a)}catch(e){err(e)}};
 const pct=v=>v==null?'—':(v*100).toFixed(1)+'%';
 const real=realChart($('realChart')),forecast=predictionChart($('predChart'));
-let client,generation=0,mode='public',ready=false,currency='',account='',maxOrder=0,proposal=null,subs=[],symbolRevision=0,executing=false,uncertain=false,contractRows=[];
+let firstPrice=null,client,generation=0,mode='public',ready=false,currency='',account='',maxOrder=0,proposal=null,subs=[],symbolRevision=0,executing=false,uncertain=false,contractRows=[];
 
 // ---------- servidor local ----------
 async function api(path,options={}){const res=await fetch(path,{...options,headers:{'X-Deriv-Office':'1','Content-Type':'application/json',...(options.headers||{})}});const data=await res.json().catch(()=>({}));if(!res.ok)throw Error(data.detail?.[0]?.msg||data.detail||'Falha no servidor local');return data}
@@ -18,7 +20,7 @@ async function api(path,options={}){const res=await fetch(path,{...options,heade
 // ---------- estado da interface ----------
 function resetProposal(){proposal=null;show('proposal','Nenhuma proposta válida');$('buy').disabled=true}
 function ui(){const auth=ready&&mode!=='public';for(const id of ['portfolio','profit','statement'])$(id).disabled=!auth;for(const id of ['symbol','contract','propose'])$(id).disabled=!ready;$('buy').disabled=!auth||!proposal||executing||uncertain;$('status').dataset.on=ready?'1':''}
-function clearAccount(){ready=false;currency='';account='';maxOrder=0;subs=[];uncertain=false;executing=false;contractRows=[];$('symbol').replaceChildren();$('contract').replaceChildren();show('balance','—');show('quote','—');show('marketTime','Sem dados');show('account','Sem conta');show('history','');show('positionsList','Conecte uma conta.');resetProposal();real.clear();ui()}
+function clearAccount(){ready=false;currency='';account='';maxOrder=0;subs=[];uncertain=false;executing=false;contractRows=[];$('symbol').replaceChildren();$('contract').replaceChildren();show('balance','—');show('quote','—');show('quoteChg','—');firstPrice=null;show('marketTime','Sem dados');show('account','Sem conta');show('history','');show('positionsList','Conecte uma conta.');resetProposal();real.clear();ui()}
 function request(payload){if(!client||!ready)throw Error('Conecte à Deriv');return client.request(payload)}
 function options(el,rows,value,label){el.replaceChildren(...rows.map(r=>{const o=document.createElement('option');o.value=value(r);o.textContent=label(r);return o}))}
 
@@ -28,13 +30,13 @@ async function loadSymbol(){const rev=++symbolRevision;const g=generation;const 
  const old=subs;subs=[];for(const id of old)await request({forget:id}).catch(()=>{});if(!symbol)return;
  api('/api/bot/watch',{method:'POST',body:JSON.stringify({symbol})}).catch(e=>show('predState','IA offline: '+e.message));
  const a=await request({contracts_for:symbol});if(g!==generation||rev!==symbolRevision)return;contractRows=a.contracts_for?.available||[];const types=[...new Set(contractRows.map(r=>r.contract_type).filter(Boolean))];options($('contract'),types,r=>r,r=>r);metadata();
- const h=await request({ticks_history:symbol,end:'latest',count:500,style:'ticks'}).catch(()=>null);if(g!==generation||rev!==symbolRevision)return;real.setTicks(h?.history?.times||[],h?.history?.prices||[]);
+ const h=await request({ticks_history:symbol,end:'latest',count:500,style:'ticks'}).catch(()=>null);if(g!==generation||rev!==symbolRevision)return;real.setTicks(h?.history?.times||[],h?.history?.prices||[]);firstPrice=Number(h?.history?.prices?.[0])||null;
  const c=await request({ticks_history:symbol,end:'latest',count:300,style:'candles',granularity:60,subscribe:1}).catch(()=>null);if(g!==generation||rev!==symbolRevision){if(c?.subscription?.id)void request({forget:c.subscription.id}).catch(()=>{});return}if(c){real.setCandles(c.candles||[]);if(c.subscription?.id)subs.push(c.subscription.id)}
  const t=await request({ticks:symbol,subscribe:1});if(g!==generation||rev!==symbolRevision){if(t.subscription?.id)void request({forget:t.subscription.id}).catch(()=>{});return}if(t.subscription?.id)subs.push(t.subscription.id);
 }
 function metadata(){show('metadata',JSON.stringify(contractRows.filter(r=>r.contract_type===$('contract').value),null,2))}
 function event(m){
- if(m.msg_type==='tick'&&m.tick?.symbol===$('symbol').value){const p=Number(m.tick.quote);if(Number.isFinite(p)){real.tick(m.tick.epoch,p);show('quote',String(p));show('marketTime',new Date(Number(m.tick.epoch)*1000).toLocaleTimeString('pt-BR'))}}
+ if(m.msg_type==='tick'&&m.tick?.symbol===$('symbol').value){const p=Number(m.tick.quote);if(Number.isFinite(p)){real.tick(m.tick.epoch,p);show('quote',String(p));if(firstPrice){const ch=(p/firstPrice-1)*100;show('quoteChg',(ch>=0?'+':'')+ch.toFixed(3)+'%');$('quoteChg').dataset.dir=ch>=0?'up':'down'}show('marketTime',new Date(Number(m.tick.epoch)*1000).toLocaleTimeString('pt-BR'))}}
  if(m.msg_type==='ohlc'&&m.ohlc?.symbol===$('symbol').value)real.candle(m.ohlc);
  if(m.msg_type==='balance'&&m.balance){currency=m.balance.currency||'';show('balance',String(m.balance.balance)+' '+currency)}
 }
@@ -55,7 +57,7 @@ function renderPrediction(s,dur=0){
  show('signal',s.direction+' '+pct(up?s.p_up:1-s.p_up));$('signal').dataset.dir=up?'up':'down';
  show('signalInfo','Próximos '+span+' · confiança '+pct(s.confidence)+(s.context?.regime?' · mercado '+s.context.regime:''));
  $('gaugeFill').style.width=(s.p_up*100).toFixed(1)+'%';$('gaugeFill').dataset.dir=up?'up':'down';show('gaugeText','Sobe '+pct(s.p_up));
- show('ensembleAcc','Acerto do conjunto '+pct(s.ensemble.accuracy)+' em '+s.ensemble.total);
+ show('ensembleAcc','Acerto '+pct(s.ensemble.accuracy)+' · '+s.ensemble.total);
  const cx=s.context||{};const chips=[['Regime',(cx.regime||'—')+(cx.hurst!=null?' (Hurst '+cx.hurst+', ADX '+cx.adx+')':'')],['Velas',(cx.candles&&cx.candles.length)?cx.candles.join(', '):'nenhum padrão agora'],['Suporte',cx.support!=null?Number(cx.support).toFixed(s.price<10?4:2):'—'],['Resistência',cx.resistance!=null?Number(cx.resistance).toFixed(s.price<10?4:2):'—']];
  $('context').replaceChildren(...chips.map(([k,v])=>{const e=document.createElement('div');const a=document.createElement('span');a.textContent=k;const b=document.createElement('strong');b.textContent=v;e.append(a,b);return e}));
  const box=$('methods');let lastGroup='';box.replaceChildren(...s.methods.flatMap(m=>{const els=[];if(m.group&&m.group!==lastGroup){lastGroup=m.group;const g=document.createElement('h4');g.textContent=m.group;els.push(g)}const row=document.createElement('div');row.className='method';
@@ -70,16 +72,16 @@ function renderPrediction(s,dur=0){
 const money=v=>(v>=0?'+':'')+Number(v||0).toFixed(2);
 const STATES={parado:'Parado',preparando:'Preparando…',operando:'Operando',aguardando:'Em operação',meta:'Meta atingida',stop:'Parado pelo stop',erro:'Erro'};
 let profiles=[],botFormTouched=false;
-function profileInfo(){const p=profiles.find(x=>x.id===$('botProfile').value);if(!p)return;show('botProfileInfo',p.description+' Sinal mínimo '+Math.round(p.threshold*100)+'%, para após '+p.max_losses+' perdas seguidas.');$('botStop').placeholder='automático: '+(Number($('botStake').value||0)*p.stop_mult).toFixed(2)}
+function profileInfo(){const p=profiles.find(x=>x.id===$('botProfile').value);if(!p)return;show('botProfileInfo',p.description+' Para após '+p.max_losses+' perdas seguidas.');$('botStop').placeholder='automático: '+(Number($('botStake').value||0)*p.stop_mult).toFixed(2)}
 function renderTrader(tr){
  if(!tr)return;if(!profiles.length&&tr.profiles){profiles=tr.profiles;profileInfo()}
  const s=tr.state;show('botState',STATES[s]||s);$('botState').dataset.s=s;
- $('botStart').hidden=tr.active;$('botStopBtn').hidden=!tr.active;for(const id of ['botProfile','botStake','botTarget','botStop','botMode','botDuration'])$(id).disabled=tr.active;
- if(tr.active&&!botFormTouched){const c=tr.config;$('botProfile').value=c.profile;$('botStake').value=c.stake;$('botTarget').value=c.target;$('botStop').value=c.stop_loss;$('botMode').value=c.mode;$('botDuration').value=String(c.duration||0)}
+ $('botStart').hidden=tr.active;$('botStopBtn').hidden=!tr.active;for(const id of ['botProfile','botStake','botTarget','botStop','botMode','botDuration'])$(id).disabled=tr.active;for(const r of document.querySelectorAll('input[name=prof],input[name=acct]'))r.disabled=tr.active;
+ if(tr.active&&!botFormTouched){const c=tr.config;$('botProfile').value=c.profile;$('botStake').value=c.stake;$('botTarget').value=c.target;$('botStop').value=c.stop_loss;$('botMode').value=c.mode;$('botDuration').value=String(c.duration||0);syncRadios()}
  show('botProfit',money(tr.profit)+' '+(tr.currency||''));$('botProfit').dataset.dir=tr.profit>0?'up':tr.profit<0?'down':'';
  show('botTrades',String(tr.trades));show('botWins',tr.trades?tr.wins+' ('+Math.round(tr.wins/tr.trades*100)+'%)':'—');
  const goal=tr.config?.target||0;show('botProgress',goal?Math.max(0,Math.round(tr.profit/goal*100))+'%':'—');$('botBar').style.width=Math.max(0,Math.min(100,goal?tr.profit/goal*100:0))+'%';
- const oc=tr.open_contract;show('botOpen',oc?'Em aberto: '+(oc.type==='CALL'?'SOBE':'DESCE')+' '+oc.stake+' (IA '+Math.round(oc.p*100)+'%)':(tr.reason||''));
+ const oc=tr.open_contract;show('botOpenShort',oc?(oc.type==='CALL'?'▲ ':'▼ ')+oc.stake:'—');$('botOpenShort').dataset.dir=oc?(oc.type==='CALL'?'up':'down'):'';show('botOpen',oc?'Em aberto: '+(oc.type==='CALL'?'SOBE':'DESCE')+' '+oc.stake+' (IA '+Math.round(oc.p*100)+'%)':(tr.reason||''));
  const sg=tr.signal||{};if(tr.active&&sg.p!=null){show('botSignal',sg.direction+' '+(sg.p*100).toFixed(1)+'%'+(sg.need!=null?' · precisa '+(sg.need*100).toFixed(1)+'%':'')+' · mais forte que '+Math.round((sg.rank||0)*100)+'% dos recentes');$('botSignal').dataset.dir=sg.direction==='SOBE'?'up':'down';show('botWhy',sg.reason||'')}else if(!tr.active){show('botSignal','—');$('botSignal').dataset.dir='';show('botWhy','Inicie o robô para ver por que ele entra ou espera.')}
  real.setTrades(tr.config?.symbol===$('symbol').value?(tr.history||[]):[],tr.config?.symbol===$('symbol').value?tr.open_contract:null);
  reportTick(tr);
@@ -111,7 +113,7 @@ function renderReport(r){currentReport=r;if(!r||!r.summary){show('repHead','Nenh
  let acc=0;$('repTable').tBodies[0].replaceChildren(...r.trades.map((x,i)=>{acc+=x.profit;const tr=document.createElement('tr');const cells=[i+1,hms(x.entry_epoch||x.buy_time),x.direction==='CALL'?'▲ SOBE':'▼ DESCE',x.duration,Number(x.stake).toFixed(2),Math.round(x.p*100)+'%',x.entry_spot??'—',hms(x.exit_epoch),x.exit_spot??'—',money(x.profit),money(acc)];cells.forEach((v,j)=>{const td=document.createElement('td');td.textContent=v;if(j===9||j===10)td.className=(j===9?x.profit:acc)>0?'up':'down';if(j===2)td.className=x.direction==='CALL'?'up':'down';tr.append(td)});return tr}));
 }
 function reportTick(tr){
- if(tr.report_id&&tr.report_id!==lastReportId){const first=lastReportId===null;lastReportId=tr.report_id;loadSessions(first?undefined:String(tr.report_id));if(!first)show('notice','Sessão encerrada: '+(tr.reason||'')+'. Veja o relatório.');return}
+ if(tr.report_id&&tr.report_id!==lastReportId){const first=lastReportId===null;lastReportId=tr.report_id;loadSessions(first?undefined:String(tr.report_id));if(!first){show('notice','Sessão encerrada: '+(tr.reason||'')+'. Veja o relatório.');openTab('relatorio')}return}
  if(lastReportId===null)lastReportId=tr.report_id||0;
  const key=JSON.stringify([tr.trades,tr.profit,tr.state]);if($('repSelect').value===''&&key!==lastReportKey){lastReportKey=key;loadReport()}
 }
@@ -153,8 +155,13 @@ $('configForm').onsubmit=ev=>{ev.preventDefault();if($('cfgEnableReal').checked&
 $('cfgDemo').onchange=()=>cfgLoaded&&saveConfig({demo_account:$('cfgDemo').value});
 $('cfgReal').onchange=()=>cfgLoaded&&saveConfig({real_account:$('cfgReal').value});
 
-// ---------- navegação ----------
-for(const a of document.querySelectorAll('nav a'))a.onclick=()=>{for(const x of document.querySelectorAll('nav a'))x.classList.toggle('active',x===a)};
+// ---------- navegação: abas, configurações, seletores ----------
+for(const b of document.querySelectorAll('.tab'))b.onclick=()=>{for(const x of document.querySelectorAll('.tab'))x.classList.toggle('on',x===b);for(const p of document.querySelectorAll('.tab-pane'))p.classList.toggle('on',p.dataset.pane===b.dataset.tab)};
+const openTab=name=>document.querySelector('.tab[data-tab="'+name+'"]')?.click();
+const drawer=$('drawer');$('openSettings').onclick=()=>{drawer.hidden=false};$('closeSettings').onclick=()=>{drawer.hidden=true};drawer.onclick=e=>{if(e.target===drawer)drawer.hidden=true};document.addEventListener('keydown',e=>{if(e.key==='Escape')drawer.hidden=true});
+function syncRadios(){for(const r of document.querySelectorAll('input[name=prof]'))r.checked=r.value===$('botProfile').value;for(const r of document.querySelectorAll('input[name=acct]'))r.checked=r.value===$('botMode').value}
+for(const r of document.querySelectorAll('input[name=prof]'))r.onchange=()=>{$('botProfile').value=r.value;$('botProfile').onchange()};
+for(const r of document.querySelectorAll('input[name=acct]'))r.onchange=()=>{$('botMode').value=r.value};
 
 loadConfig();ui();pollPrediction();
 connect().catch(err); // abre já no mercado público

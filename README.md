@@ -42,7 +42,7 @@ Modo real exige a trava liberada em Configurações, valor dentro do teto por or
 
 ## Previsão da IA em tempo real
 
-O painel mostra lado a lado o **gráfico real** (ticks ou velas de 1 min, direto da Deriv) e a **previsão da IA** (preço real recente, caminho previsto para os próximos `BOT_HORIZON` ticks, faixa de 95% e setas de acerto/erro das previsões já conferidas). Gráficos feitos com TradingView Lightweight Charts.
+O painel tem visual de terminal profissional: barra superior com ativo, cotação, sinal, saldo e conexão; gráficos lado a lado; painel do robô à direita; abas embaixo (relatório, métodos da IA, dígitos, operação manual, carteira); configurações numa gaveta lateral (ícone de engrenagem). Mostra lado a lado o **gráfico real** (ticks ou velas de 1 min, direto da Deriv) e a **previsão da IA** (preço real recente, caminho previsto para os próximos `BOT_HORIZON` ticks, faixa de 95% e setas de acerto/erro das previsões já conferidas). Gráficos feitos com TradingView Lightweight Charts.
 
 Métodos que votam (em `bot/predict/methods.py`), 20 no total:
 - **Padrões e estatística**: busca de padrões no histórico (vizinhos mais próximos), cadeia de Markov das sequências de alta/baixa.
