@@ -12,13 +12,14 @@ from types import SimpleNamespace
 
 from .predict.predictor import Predictor
 from .predict.trees import TreeModel
+from .recovery import compare as recovery_compare
 from .risk import metrics
 from .trader import PROFILES, Trader, TraderConfig
 
 
 def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, bars_mode: bool,
                  stake: float = 1.0, payout: float = 0.95, window: int = 20, warm: int = 300,
-                 max_trades: int = 2000, seed: int = 7) -> dict:
+                 max_trades: int = 2000, seed: int = 7, recovery_levels: int = 2) -> dict:
     """`rows` = [(epoch, preço[, (abertura, máxima, mínima)])]. `payout` = lucro líquido por 1 apostado ao ganhar.
 
     Regras iguais às do contrato Rise/Fall padrão da Deriv:
@@ -116,6 +117,7 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
         "profit": round(profit, 2), "max_drawdown": round(max_dd, 2), "signals": signals,
         "random": {"profit": round(rnd_profit, 2), "win_rate": (rnd_wins / len(trades)) if trades else None},
         "calibration": _calibration(calib),
+        "recovery": recovery_compare([t["result"] == "ganho" for t in trades], stake, payout, recovery_levels),
         "rules": "Entrada no tick/vela seguinte ao sinal, empate perde, payout fixo informado; "
                  "não simula stop, meta, intervalo nem variação do payout entre cotações.",
         "ensemble_accuracy": ens["accuracy"], "predictions": ens["total"],

@@ -88,6 +88,15 @@ Ideias estudadas em projetos abertos de IA para trading e reescritas do zero aqu
 - **Backtest fiel ao Rise/Fall:** entrada no tick (ou vela) seguinte ao sinal, empate perde, treino determinístico, payout pela mediana das cotações reais salvas, comparação com direção aleatória nas mesmas entradas e tabela de calibração. A prova também exige ganhar do aleatório.
 - Cotações e latência registradas (tabela `quotes`); o campo `trading` do status agora reflete o robô.
 
+### Recuperação controlada
+
+No painel do robô, campo **Recuperação** (com 1 a 3 níveis):
+- **Soros:** reinveste o lucro dos ganhos seguidos; uma perda volta à base. Só arrisca dinheiro ganho.
+- **Martingale curto:** depois de uma perda, sobe o valor para recuperar a perda + uma base, por no máximo N tentativas e no máximo 4x a base; depois aceita a perda e volta à base.
+- **Parcial:** divide a perda pelas próximas 3 operações, no máximo 2x a base.
+
+Todas passam pelo gerente de risco: o valor nunca passa do que falta até o stop da sessão nem do limite diário, e no modo real o teto por ordem considera o maior valor possível. O backtest repete as mesmas operações com cada técnica para comparar resultado, maior queda e maior valor. Recuperação não cria vantagem: sem vantagem da IA, ela só troca muitas perdas pequenas por poucas grandes.
+
 Aviso honesto: índices sintéticos da Deriv são gerados aleatoriamente, e estudos como o [dukepsk-lab/OPX](https://github.com/dukepsk-lab/OPX) concluem que IA não vence opções binárias de 1 minuto. Esses recursos servem para o robô **evitar** entradas ruins, não para garantir lucro. Use a conta demo.
 
 ## Motor do robô (etapa 1)

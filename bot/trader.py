@@ -14,6 +14,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .recovery import MAX_LEVELS, MODES as RECOVERY_MODES, RecoveryState, max_multiplier, next_stake, update as recovery_update
 from .risk import metrics
 
 if TYPE_CHECKING:
@@ -68,6 +69,8 @@ class TraderConfig:
     target: float = 10.0
     stop_loss: float = 0.0  # 0 = usa o sugerido pelo perfil
     duration: int = 0  # 0 = por ticks (horizonte da IA); >0 = minutos
+    recovery: str = "nenhuma"  # técnica de recuperação controlada (ver bot/recovery.py)
+    recovery_levels: int = 2  # tentativas (martingale) ou ganhos reinvestidos (Soros), de 1 a 3
 
 
 DURATIONS = (0, 1, 2, 3, 5, 10, 15)
@@ -89,6 +92,7 @@ class Session:
     history: list[dict] = field(default_factory=list)  # cada operação: entrada, saída, resultado
     peak: float = 0.0
     max_drawdown: float = 0.0
+    recovery: RecoveryState = field(default_factory=RecoveryState)
 
 
 class Trader:
@@ -124,6 +128,10 @@ class Trader:
             raise ValueError("Valor base deve ficar entre 0,35 e 10.000")
         if cfg.duration not in DURATIONS:
             raise ValueError("Duração inválida")
+        if cfg.recovery not in RECOVERY_MODES:
+            raise ValueError("Técnica de recuperação inválida")
+        if not 1 <= int(cfg.recovery_levels) <= MAX_LEVELS:
+            raise ValueError(f"Níveis de recuperação devem ficar entre 1 e {MAX_LEVELS}")
         if cfg.target <= 0:
             raise ValueError("Defina uma meta de lucro maior que zero")
         prof = PROFILES[cfg.profile]
@@ -132,8 +140,9 @@ class Trader:
         if cfg.mode == "real":
             if not s.enable_real or s.real_max_order <= 0:
                 raise ValueError("Modo real bloqueado. Habilite em Configurações com um teto por ordem")
-            if cfg.stake * prof.max_stake_mult > s.real_max_order:
-                raise ValueError(f"No perfil {prof.label} o valor pode chegar a {cfg.stake * prof.max_stake_mult:g}, acima do teto por ordem ({s.real_max_order:g})")
+            top = cfg.stake * max(prof.max_stake_mult, max_multiplier(cfg.recovery))
+            if top > s.real_max_order:
+                raise ValueError(f"Com este perfil e recuperação o valor pode chegar a {top:g}, acima do teto por ordem ({s.real_max_order:g})")
         return cfg
 
     async def start(self, cfg: TraderConfig) -> None:
@@ -452,7 +461,10 @@ class Trader:
             direction, p, rank = choice
             session = self.session
             stake = cfg.stake
-            if prof.max_stake_mult > 1 and (self.proof or {}).get("ok"):  # agressivo: mais valor só com vantagem comprovada
+            rec = session.recovery
+            if cfg.recovery != "nenhuma":  # recuperação controlada; o gerente de risco ainda limita pelo stop
+                stake = next_stake(cfg.recovery, cfg.stake, rec, self._payout_ratio, cfg.recovery_levels)
+            elif prof.max_stake_mult > 1 and (self.proof or {}).get("ok"):  # agressivo: mais valor só com vantagem comprovada
                 conf = (rank - prof.percentile) / max(1e-9, 1 - prof.percentile)
                 stake = round(cfg.stake * min(prof.max_stake_mult, 1 + max(0.0, conf) * (prof.max_stake_mult - 1)), 2)
             stake, why = self._risk_check(stake)
@@ -557,6 +569,11 @@ class Trader:
         entry["exit_spot"] = num("exit_spot", "exit_tick", "sell_spot", "current_spot")
         entry["exit_epoch"] = int(num("exit_tick_time", "sell_spot_time", "sell_time", "date_expiry") or time.time())
         entry["profit"] = round(profit, 2)
+        if cfg.recovery != "nenhuma":
+            lost_before = s.recovery.cycles_lost
+            recovery_update(cfg.recovery, s.recovery, profit, cfg.recovery_levels)
+            if s.recovery.cycles_lost > lost_before:
+                self._note(f"Recuperação chegou ao limite de {cfg.recovery_levels} tentativa(s): perda aceita, voltando ao valor base.")
         if profit > 0:
             s.wins += 1
             s.streak = 0

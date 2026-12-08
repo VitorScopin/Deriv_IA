@@ -55,12 +55,13 @@ class FakeEngine:
             return {"proposal": {"id": "pid", "ask_price": p["amount"], "payout": round(p["amount"] * 1.95, 2)}}
         if "buy" in p:
             self.n += 1
+            self.last_price = p["price"]
             return {"buy": {"contract_id": self.n, "buy_price": p["price"]}}
         if "proposal_open_contract" in p:
             win = self.outcomes.pop(0)
-            stake = 1.0
+            stake = getattr(self, "last_price", 1.0)
             return {"proposal_open_contract": {"is_sold": 1, "status": "won" if win else "lost",
-                                               "profit": 0.95 if win else -stake, "buy_price": stake,
+                                               "profit": round(stake * 0.95, 2) if win else -stake, "buy_price": stake,
                                                "entry_spot": 1234.5, "entry_tick_time": 1001,
                                                "exit_tick": 1235.0 if win else 1234.0, "exit_tick_time": 1011}}
         return {}

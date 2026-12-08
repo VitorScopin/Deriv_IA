@@ -135,6 +135,8 @@ class TraderBody(BaseModel):
     target: float = Field(gt=0)
     stop_loss: float = Field(default=0, ge=0)
     duration: int = Field(default=0, ge=0, le=15)
+    recovery: Literal["nenhuma", "soros", "martingale_curto", "parcial"] = "nenhuma"
+    recovery_levels: int = Field(default=2, ge=1, le=3)
 
 
 @app.get("/api/trader/status")
@@ -178,6 +180,7 @@ class BacktestIn(BaseModel):
     duration: int = 0  # 0 = ticks; >0 = minutos (usa velas)
     stake: float = 1.0
     payout: float | None = None  # None = mediana das cotações reais salvas (ou 95% se não houver)
+    recovery_levels: int = Field(default=2, ge=1, le=3)
 
 
 def _payout_for(symbol: str, duration: int, given: float | None) -> tuple[float, str]:
@@ -205,7 +208,7 @@ async def backtest(body: BacktestIn, request: Request):
     if len(rows) < 600:
         raise HTTPException(400, f"Histórico curto ({len(rows)} pontos). Deixe o robô coletando mais um pouco.")
     res = await asyncio.to_thread(run_backtest, rows, symbol=body.symbol, profile=body.profile,
-                                  stake=body.stake, payout=payout, **kw)
+                                  stake=body.stake, payout=payout, recovery_levels=body.recovery_levels, **kw)
     return {**res, "payout_source": source}
 
 
