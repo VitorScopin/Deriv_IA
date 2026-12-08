@@ -16,18 +16,10 @@ from typing import Any
 import numpy as np
 
 from . import indicators as ind
-from .patterns import pattern_forecast
+from . import methods as M
 
-METHODS = {
-    "padroes": "Busca de padrões",
-    "tendencia": "Tendência (médias EMA 9/21)",
-    "macd": "MACD",
-    "rsi": "RSI (reversão)",
-    "bollinger": "Bandas de Bollinger",
-    "estocastico": "Estocástico",
-    "aprendizado": "Aprendizado online",
-}
-N_FEATURES = 9
+METHODS = {k: v[0] for k, v in M.METHODS.items()}
+N_FEATURES = M.N_FEATURES
 NORMAL = NormalDist()
 
 
@@ -46,6 +38,9 @@ class Score:
     brier: float = 0.0
 
     def add(self, p: float, up: bool) -> None:
+        if abs(p - 0.5) < 1e-6:
+            return  # método neutro (sem sinal) não conta como acerto nem erro
+        p = float(p)
         self.total += 1
         self.hits += int((p > 0.5) == up) if p != 0.5 else 0
         self.brier += (p - float(up)) ** 2
@@ -74,7 +69,11 @@ class Predictor:
     eta: float = 0.5  # velocidade de ajuste dos pesos
     lr: float = 0.02  # taxa de aprendizado da regressão logística
     pip_size: int = 2
+    bars_mode: bool = False  # True quando cada ponto é uma vela (previsão por tempo)
     prices: deque = field(default_factory=lambda: deque(maxlen=5000))
+    opens: deque = field(default_factory=lambda: deque(maxlen=5000))
+    highs: deque = field(default_factory=lambda: deque(maxlen=5000))
+    lows: deque = field(default_factory=lambda: deque(maxlen=5000))
     epochs: deque = field(default_factory=lambda: deque(maxlen=5000))
     count: int = 0
     weights: dict[str, float] = field(default_factory=lambda: {m: 1.0 / len(METHODS) for m in METHODS})
@@ -88,6 +87,10 @@ class Predictor:
     def __post_init__(self):
         self.prices = deque(self.prices, maxlen=self.max_ticks)
         self.epochs = deque(self.epochs, maxlen=self.max_ticks)
+        self.opens = deque(self.opens, maxlen=self.max_ticks)
+        self.highs = deque(self.highs, maxlen=self.max_ticks)
+        self.lows = deque(self.lows, maxlen=self.max_ticks)
+        self.context: dict = {}
 
     # ---- estado salvo no banco ----
     def state(self) -> dict:
@@ -96,9 +99,12 @@ class Predictor:
     def load_state(self, state: dict | None) -> None:
         if not state:
             return
-        w = state.get("weights") or {}
-        if set(w) == set(METHODS):
-            self.weights = {k: float(v) for k, v in w.items()}
+        w = {k: float(v) for k, v in (state.get("weights") or {}).items() if k in METHODS}
+        if w:  # métodos novos entram com o peso médio
+            avg = sum(w.values()) / len(w)
+            merged = {m: w.get(m, avg) for m in METHODS}
+            s = sum(merged.values())
+            self.weights = {m: v / s for m, v in merged.items()}
         c = state.get("coef") or []
         if len(c) == N_FEATURES + 1:
             self.coef = [float(v) for v in c]
@@ -107,9 +113,11 @@ class Predictor:
                 self.scores[k] = Score(int(v.get("total", 0)), int(v.get("hits", 0)), float(v.get("brier", 0)))
 
     # ---- fluxo de ticks ----
-    def on_tick(self, epoch: int, quote: float, learn: bool = True) -> dict | None:
+    def on_tick(self, epoch: int, quote: float, learn: bool = True, ohlc: tuple | None = None) -> dict | None:
         self.prices.append(float(quote))
         self.epochs.append(int(epoch))
+        o, h, l = (ohlc[0], ohlc[1], ohlc[2]) if ohlc else (quote, quote, quote)
+        self.opens.append(float(o)); self.highs.append(float(h)); self.lows.append(float(l))
         self.count += 1
         if learn:
             self._resolve()
@@ -122,49 +130,36 @@ class Predictor:
     def warm_up(self, rows: list[tuple[int, float]], train_last: int = 1500) -> None:
         """Carrega histórico; treina só nos últimos `train_last` ticks para não demorar."""
         cut = max(0, len(rows) - train_last)
-        for epoch, quote in rows[:cut]:
+        for row in rows[:cut]:
+            epoch, quote = row[0], row[1]
+            ohlc = row[2] if len(row) > 2 else None
             self.prices.append(float(quote))
             self.epochs.append(int(epoch))
+            o, h, l = ohlc if ohlc else (quote, quote, quote)
+            self.opens.append(float(o)); self.highs.append(float(h)); self.lows.append(float(l))
             self.count += 1
-        for epoch, quote in rows[cut:]:
-            self.on_tick(epoch, quote)
+        for row in rows[cut:]:
+            self.on_tick(row[0], row[1], ohlc=row[2] if len(row) > 2 else None)
         self.resolved_log.clear()  # o aquecimento não vai para o banco
 
     # ---- previsão ----
-    def _features(self, x: np.ndarray, r: np.ndarray, sigma: float, p_pattern: float) -> list[float]:
-        price = x[-1]
-        e9, e21 = ind.ema(x[-120:], 9)[-1], ind.ema(x[-120:], 21)[-1]
-        scale = max(price * sigma, 1e-12)
-        last = r[-3:] / max(sigma, 1e-12)
-        return [
-            float(np.tanh((e9 - e21) / scale / 3)),
-            float(np.tanh(ind.macd_hist(x) / scale / 2)),
-            (ind.rsi(x) - 50) / 50,
-            ind.bollinger_b(x) - 0.5,
-            (ind.stochastic_k(x) - 50) / 50,
-            (p_pattern - 0.5) * 2,
-            *[float(np.tanh(v / 2)) for v in last],
-        ]
-
     def _predict(self) -> dict | None:
-        if len(self.prices) < max(60, self.window + self.horizon + 50):
+        if len(self.prices) < max(80, self.window + self.horizon + 50):
             return None
         x = np.fromiter(self.prices, dtype=float)
-        r = np.diff(np.log(x))
-        sigma = ind.ewma_vol(r)
-        pat = pattern_forecast(r, self.window, self.horizon)
-        p_pattern = pat[0] if pat else 0.5
-        f = self._features(x, r, sigma, p_pattern)
-        probs = {
-            "padroes": p_pattern,
-            "tendencia": _sigmoid(1.2 * f[0]),
-            "macd": _sigmoid(1.2 * f[1]),
-            "rsi": _sigmoid(-1.0 * f[2]),
-            "bollinger": _sigmoid(-1.5 * f[3]),
-            "estocastico": _sigmoid(-0.8 * f[4]),
-            "aprendizado": _sigmoid(self.coef[0] + sum(c * v for c, v in zip(self.coef[1:], f))),
-        }
-        probs = {k: _clip(v) for k, v in probs.items()}
+        if self.bars_mode:
+            bars = M.Bars(np.fromiter(self.opens, float), np.fromiter(self.highs, float), np.fromiter(self.lows, float), x)
+            bar_size = 1
+        else:  # em ticks: micro-velas proporcionais ao prazo
+            bar_size = max(2, self.horizon // 2)
+            bars = M.micro_bars(x[-3000:], bar_size)
+        if bars.c.size < 40:
+            return None
+        a = M.analyse(x, bars, self.horizon / bar_size, self.horizon, self.window)
+        probs, f, sigma = a["probs"], a["features"], a["sigma"]
+        self.context = a["context"]
+        probs["aprendizado"] = _clip(_sigmoid(self.coef[0] + sum(c * v for c, v in zip(self.coef[1:], f))))
+        pat = (None, None, a["neighbors"]) if a["neighbors"] else None
         total_w = sum(self.weights.values()) or 1.0
         p_up = _clip(sum(self.weights[m] * probs[m] for m in METHODS) / total_w, 0.01, 0.99)
         # caminho previsto: deriva coerente com a probabilidade, faixa de 95% pela volatilidade
@@ -200,7 +195,7 @@ class Predictor:
                 loss = -math.log(prob if up else 1 - prob)
                 self.weights[m] *= math.exp(-self.eta * (loss - math.log(2)) / 10)
             s = sum(self.weights.values())
-            self.weights = {m: max(w / s, 0.01) for m, w in self.weights.items()}
+            self.weights = {m: max(w / s, 0.005) for m, w in self.weights.items()}
             s = sum(self.weights.values())
             self.weights = {m: w / s for m, w in self.weights.items()}
             self.scores["conjunto"].add(p.ensemble, up)
@@ -225,8 +220,8 @@ class Predictor:
 
     def snapshot(self, recent: int = 300) -> dict:
         pred = self.last or {}
-        methods = [{"id": m, "label": label, "p_up": (pred.get("probs") or {}).get(m), "weight": self.weights[m],
-                    **self.scores[m].view()} for m, label in METHODS.items()]
+        methods = [{"id": m, "label": label, "group": M.METHODS[m][1], "p_up": (pred.get("probs") or {}).get(m),
+                    "weight": self.weights[m], **self.scores[m].view()} for m, label in METHODS.items()]
         p_up = pred.get("p_up")
         return {
             "symbol": self.symbol,
@@ -240,6 +235,8 @@ class Predictor:
             "path": pred.get("path", []),
             "neighbors": pred.get("neighbors", 0),
             "methods": methods,
+            "context": self.context,
+            "timeframe": "velas" if self.bars_mode else "ticks",
             "ensemble": self.scores["conjunto"].view(),
             "digits": self.digits(),
             "recent": [{"epoch": e, "quote": q} for e, q in list(zip(self.epochs, self.prices))[-recent:]],

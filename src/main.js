@@ -38,28 +38,31 @@ function event(m){
  if(m.msg_type==='ohlc'&&m.ohlc?.symbol===$('symbol').value)real.candle(m.ohlc);
  if(m.msg_type==='balance'&&m.balance){currency=m.balance.currency||'';show('balance',String(m.balance.balance)+' '+currency)}
 }
-for(const b of document.querySelectorAll('.seg button'))b.onclick=()=>{for(const x of document.querySelectorAll('.seg button'))x.classList.toggle('on',x===b);real.view(b.dataset.view)};
+for(const b of document.querySelectorAll('.seg button[data-view]'))b.onclick=()=>{for(const x of document.querySelectorAll('.seg button[data-view]'))x.classList.toggle('on',x===b);real.view(b.dataset.view)};
+let predDuration=0;for(const b of document.querySelectorAll('#predTf button'))b.onclick=()=>{for(const x of document.querySelectorAll('#predTf button'))x.classList.toggle('on',x===b);predDuration=Number(b.dataset.d);forecast.reset();show('predState','Carregando…')};
 
 // ---------- previsão da IA (servidor) ----------
 async function pollPrediction(){
  const symbol=$('symbol').value;
- if(symbol){try{const s=await api('/api/predict?symbol='+encodeURIComponent(symbol));renderTrader(s.trader);if(symbol===$('symbol').value)renderPrediction(s)}catch{show('predState','IA offline');show('signalInfo','Inicie o servidor local (iniciar.bat)')}}
+ if(symbol){try{const d=predDuration;const s=await api('/api/predict?symbol='+encodeURIComponent(symbol)+'&duration='+d);renderTrader(s.trader);if(symbol===$('symbol').value&&d===predDuration)renderPrediction(s,d)}catch{show('predState','IA offline');show('signalInfo','Inicie o servidor local (iniciar.bat)')}}
  setTimeout(pollPrediction,1000);
 }
-function renderPrediction(s){
+function renderPrediction(s,dur=0){
  if(!s.ready){show('predState',s.engine==='coletando'||s.engine==='conectando'?'Aquecendo…':'Motor: '+(s.engine||'parado'));show('signal','—');show('signalInfo','Coletando histórico');return}
  forecast.update(s);
- const up=s.p_up>=.5;
- show('predState',(up?'▲ SOBE ':'▼ DESCE ')+pct(up?s.p_up:1-s.p_up)+' em '+s.horizon+' ticks');$('predState').dataset.dir=up?'up':'down';
+ const up=s.p_up>=.5;const span=dur?dur+' min':s.horizon+' ticks';
+ show('predState',(up?'▲ SOBE ':'▼ DESCE ')+pct(up?s.p_up:1-s.p_up)+ ' em '+span);$('predState').dataset.dir=up?'up':'down';
  show('signal',s.direction+' '+pct(up?s.p_up:1-s.p_up));$('signal').dataset.dir=up?'up':'down';
- show('signalInfo','Próximos '+s.horizon+' ticks · confiança '+pct(s.confidence));
+ show('signalInfo','Próximos '+span+' · confiança '+pct(s.confidence)+(s.context?.regime?' · mercado '+s.context.regime:''));
  $('gaugeFill').style.width=(s.p_up*100).toFixed(1)+'%';$('gaugeFill').dataset.dir=up?'up':'down';show('gaugeText','Sobe '+pct(s.p_up));
  show('ensembleAcc','Acerto do conjunto '+pct(s.ensemble.accuracy)+' em '+s.ensemble.total);
- const box=$('methods');box.replaceChildren(...s.methods.map(m=>{const row=document.createElement('div');row.className='method';
+ const cx=s.context||{};const chips=[['Regime',(cx.regime||'—')+(cx.hurst!=null?' (Hurst '+cx.hurst+', ADX '+cx.adx+')':'')],['Velas',(cx.candles&&cx.candles.length)?cx.candles.join(', '):'nenhum padrão agora'],['Suporte',cx.support!=null?Number(cx.support).toFixed(s.price<10?4:2):'—'],['Resistência',cx.resistance!=null?Number(cx.resistance).toFixed(s.price<10?4:2):'—']];
+ $('context').replaceChildren(...chips.map(([k,v])=>{const e=document.createElement('div');const a=document.createElement('span');a.textContent=k;const b=document.createElement('strong');b.textContent=v;e.append(a,b);return e}));
+ const box=$('methods');let lastGroup='';box.replaceChildren(...s.methods.flatMap(m=>{const els=[];if(m.group&&m.group!==lastGroup){lastGroup=m.group;const g=document.createElement('h4');g.textContent=m.group;els.push(g)}const row=document.createElement('div');row.className='method';
   const name=document.createElement('span');name.textContent=m.label;
   const bar=document.createElement('div');bar.className='mbar';const fill=document.createElement('i');fill.style.width=((m.p_up??.5)*100)+'%';fill.dataset.dir=(m.p_up??.5)>=.5?'up':'down';bar.append(fill);
   const info=document.createElement('small');info.textContent='sobe '+pct(m.p_up)+' · peso '+pct(m.weight)+' · acerto '+pct(m.accuracy);
-  row.append(name,bar,info);return row}));
+  row.append(name,bar,info);els.push(row);return els}));
  const d=s.digits;if(d){const dg=$('digits');dg.replaceChildren(...d.freq.map((f,i)=>{const c=document.createElement('div');c.className='digit'+(i===d.last?' last':'');const b=document.createElement('i');b.style.height=Math.min(100,f*500)+'%';const l=document.createElement('span');l.textContent=i;const v=document.createElement('small');v.textContent=(f*100).toFixed(1)+'%';c.append(v,b,l);return c}))}
 }
 

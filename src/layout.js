@@ -25,7 +25,7 @@ export const layout=`
   </div>
   <div class="charts">
    <article class="chart-card"><div class="card-head"><h2>Gráfico real</h2><div class="seg"><button data-view="ticks" class="on">Ticks</button><button data-view="candles">Velas 1m</button></div></div><div id="realChart" class="chart"></div><p class="muted">Dados oficiais da Deriv, ao vivo. <span class="k-trade">▲▼</span> entradas do robô <span class="ok">●</span> ganho <span class="bad">●</span> perda</p></article>
-   <article class="chart-card"><div class="card-head"><h2>Previsão da IA</h2><span id="predState" class="pill small">Aguardando</span></div><div id="predChart" class="chart"></div><p class="muted"><i class="key k-real"></i>preço real <i class="key k-pred"></i>caminho previsto (verde sobe, vermelho desce) <i class="key k-band"></i>faixa de 95% <span class="ok">▲▼</span> acerto <span class="bad">▲▼</span> erro</p></article>
+   <article class="chart-card"><div class="card-head"><h2>Previsão da IA</h2><div class="seg" id="predTf"><button data-d="0" class="on">Ticks</button><button data-d="1">1m</button><button data-d="5">5m</button><button data-d="15">15m</button></div><span id="predState" class="pill small">Aguardando</span></div><div id="predChart" class="chart"></div><p class="muted"><i class="key k-real"></i>preço real <i class="key k-pred"></i>caminho previsto (verde sobe, vermelho desce) <i class="key k-band"></i>faixa de 95% <span class="ok">▲▼</span> acerto <span class="bad">▲▼</span> erro</p></article>
   </div>
  </section>
 
@@ -53,8 +53,8 @@ export const layout=`
  <section id="ia" class="grid-2">
   <article><div class="card-head"><h2>Como a IA está votando</h2><span id="ensembleAcc" class="pill small">—</span></div>
    <div class="gauge"><div class="gauge-bar"><div id="gaugeFill"></div></div><div class="gauge-labels"><span>DESCE</span><span id="gaugeText">50%</span><span>SOBE</span></div></div>
-   <div id="methods" class="methods"></div>
-   <p class="muted">Cada método dá a chance de o preço estar mais alto daqui a alguns ticks. Os pesos mudam sozinhos: quem acerta mais ganha voz. O acerto é medido em previsões já conferidas. Em índices sintéticos, ficar perto de 50% é o esperado.</p></article>
+   <div id="context" class="context"></div><div id="methods" class="methods"></div>
+   <p class="muted">São 20 métodos em 5 grupos. Cada um dá a chance de o preço estar mais alto ao fim do prazo escolhido (ticks ou minutos); os períodos dos indicadores se ajustam a esse prazo e o regime do mercado (tendência ou lateral) reforça os métodos de tendência ou os de reversão. Os pesos mudam sozinhos: quem acerta mais ganha voz. O acerto é medido em previsões já conferidas. Em índices sintéticos, ficar perto de 50% é o esperado.</p></article>
   <article><h2>Dígitos (últimos 1000 ticks)</h2><div id="digits" class="digits"></div><p class="muted">Frequência do último dígito, útil para contratos de dígitos. Um mercado justo fica perto de 10% em cada.</p></article>
  </section>
 

@@ -27,7 +27,9 @@ article{min-width:0;background:linear-gradient(180deg,var(--panel),var(--panel2)
 .gauge{margin:16px 0 10px}.gauge-bar{height:12px;border-radius:999px;background:linear-gradient(90deg,rgba(248,113,113,.25),rgba(52,211,153,.25));position:relative;overflow:hidden}
 #gaugeFill{height:100%;width:50%;background:var(--up);border-radius:999px;transition:width .4s}#gaugeFill[data-dir=down]{background:var(--down)}
 .gauge-labels{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-top:6px;font-weight:600}
-.methods{display:flex;flex-direction:column;gap:10px;margin:14px 0}
+.methods{display:flex;flex-direction:column;gap:8px;margin:14px 0;max-height:640px;overflow:auto;padding-right:4px}.methods h4{margin:10px 0 2px;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:var(--accent)}
+.context{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.context div{background:#0a121e;border:1px solid var(--line);border-radius:9px;padding:8px 10px;min-width:0}.context span{font-size:10.5px;letter-spacing:1.2px;color:var(--muted);font-weight:600;text-transform:uppercase}.context strong{display:block;font-size:13px;margin-top:2px;overflow-wrap:anywhere}
+#predTf button{padding:5px 10px}
 .method{display:grid;grid-template-columns:190px 1fr;grid-template-rows:auto auto;column-gap:12px;align-items:center}.method span{font-weight:600}.method small{grid-column:2}
 .mbar{height:8px;background:#0a111c;border-radius:999px;overflow:hidden;position:relative}.mbar::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:#3a4a60}
 .mbar i{display:block;height:100%;background:var(--up);transition:width .4s}.mbar i[data-dir=down]{background:var(--down)}

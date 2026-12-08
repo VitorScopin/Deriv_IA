@@ -42,11 +42,14 @@ Em todos, só compra se a probabilidade da IA for maior que o ponto de empate do
 
 O painel mostra lado a lado o **gráfico real** (ticks ou velas de 1 min, direto da Deriv) e a **previsão da IA** (preço real recente, caminho previsto para os próximos `BOT_HORIZON` ticks, faixa de 95% e setas de acerto/erro das previsões já conferidas). Gráficos feitos com TradingView Lightweight Charts.
 
-Métodos que votam (em `bot/predict/`):
-- **Busca de padrões**: procura no histórico os trechos mais parecidos com o momento atual (vizinhos mais próximos sobre retornos normalizados) e olha o que veio depois deles.
-- **Indicadores clássicos**: tendência por médias EMA 9/21, MACD, RSI, Bandas de Bollinger e Estocástico.
-- **Aprendizado online**: regressão logística treinada a cada resultado conferido.
-- **Conjunto**: os pesos de cada método são ajustados pelo histórico de acerto (método Hedge). Volatilidade EWMA define a faixa prevista.
+Métodos que votam (em `bot/predict/methods.py`), 20 no total:
+- **Padrões e estatística**: busca de padrões no histórico (vizinhos mais próximos), cadeia de Markov das sequências de alta/baixa.
+- **Tendência**: regressão linear, EMA rápida/lenta, MACD, ADX/DMI, Ichimoku, Parabolic SAR, Heikin-Ashi, múltiplos tempos (o tempo 5x maior confirma), rompimento de canal Donchian.
+- **Osciladores (reversão)**: RSI, Bollinger, Estocástico, Williams %R, CCI, z-score.
+- **Velas e níveis**: padrões de candlestick (engolfo, martelo, estrela cadente, doji, três soldados/corvos, estrela da manhã/noite) e suporte/resistência por pivôs.
+- **Aprendizado online**: regressão logística sobre os sinais de todos os outros.
+
+**Adaptado ao tempo da operação:** em ticks, os indicadores usam micro-velas de alguns ticks proporcionais ao prazo; por tempo (1 a 15 min), usam velas reais de 1 ou 5 min com máxima e mínima, e prazos mais longos alongam os períodos. Cada prazo tem seu próprio previsor, com pesos e aprendizado separados. O **regime de mercado** (expoente de Hurst + ADX) reforça os métodos de tendência quando o mercado tende e os de reversão quando está lateral. No painel, a previsão pode ser vista em Ticks, 1m, 5m ou 15m.
 
 Cada previsão é conferida depois do prazo e gravada na tabela `predictions`; os pesos e o modelo ficam em `model_state` e continuam de onde pararam ao reiniciar. Também mostra a frequência dos dígitos (para contratos de dígitos). Em índices sintéticos, acerto perto de 50% é o esperado: a previsão é informativa, não garantia.
 

@@ -40,6 +40,7 @@ class Engine:
         self.started_at: float | None = None
         self.predictors: dict[str, Predictor] = {}
         self.time_predictors: dict[tuple[str, int, int], Predictor] = {}  # (ativo, granularidade, horizonte)
+        self._loading: dict[tuple[str, int, int], asyncio.Future] = {}
         self.trader = Trader(self)
 
     # ---- controle ----
@@ -110,12 +111,29 @@ class Engine:
         key = (symbol, granularity, horizon)
         pred = self.time_predictors.get(key)
         if pred is None:
-            pred = Predictor(symbol, horizon=horizon, window=12)
-            pred.load_state(self.storage.load_model(self._model_key(key)))
-            candles = self.storage.recent_candles(symbol, granularity, 5000)[:-1]  # a última ainda está aberta
-            await asyncio.to_thread(pred.warm_up, [(c["epoch"], c["close"]) for c in candles], 3000)
-            self.time_predictors[key] = pred
+            task = self._loading.get(key)
+            if task is None:
+                task = self._loading[key] = asyncio.ensure_future(self._load_time_predictor(key))
+            try:
+                return await asyncio.shield(task)
+            finally:
+                self._loading.pop(key, None)
         return pred
+
+    async def _load_time_predictor(self, key: tuple[str, int, int]) -> Predictor:
+        symbol, granularity, horizon = key
+        pred = Predictor(symbol, horizon=horizon, window=12, bars_mode=True)
+        pred.load_state(self.storage.load_model(self._model_key(key)))
+        candles = self.storage.recent_candles(symbol, granularity, 5000)[:-1]  # a última ainda está aberta
+        rows = [(c["epoch"], c["close"], (c["open"], c["high"], c["low"])) for c in candles]
+        await asyncio.to_thread(pred.warm_up, rows, 1500)
+        self.time_predictors[key] = pred
+        return pred
+
+    @staticmethod
+    def time_key(symbol: str, minutes: int) -> tuple[str, int, int]:
+        g = 60 if minutes <= 10 else 300
+        return symbol, g, max(1, minutes * 60 // g)
 
     @staticmethod
     def _model_key(key: tuple[str, int, int]) -> str:
@@ -236,7 +254,7 @@ class Engine:
             if closed:
                 for key, tp in self.time_predictors.items():
                     if key[0] == symbol and key[1] == g:
-                        p = tp.on_tick(closed.epoch, closed.close)
+                        p = tp.on_tick(closed.epoch, closed.close, ohlc=(closed.open, closed.high, closed.low))
                         if p is not None:
                             self.trader.on_prediction(symbol, p, key)
             rows.append(current)

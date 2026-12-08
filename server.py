@@ -104,9 +104,17 @@ async def bot_watch(body: WatchBody, request: Request):
 
 
 @app.get("/api/predict")
-async def predict(symbol: str, request: Request, recent: int = 300):
+async def predict(symbol: str, request: Request, recent: int = 300, duration: int = 0):
+    """Previsão ao vivo. duration=0: por ticks; 1..15: por tempo (minutos), feita sobre velas."""
     local_only(request)
-    pred = engine.predictor(symbol)
+    if duration:
+        if duration not in (1, 2, 3, 5, 10, 15):
+            raise HTTPException(400, "Duração inválida")
+        if engine.predictor(symbol) is None:  # motor ainda carregando o ativo
+            return {"symbol": symbol, "ready": False, "engine": engine.status()["state"], "trader": engine.trader.status()}
+        pred = await engine.ensure_time_predictor(*engine.time_key(symbol, duration))
+    else:
+        pred = engine.predictor(symbol)
     if pred is None:
         return {"symbol": symbol, "ready": False, "engine": engine.status()["state"], "trader": engine.trader.status()}
     data = pred.snapshot(max(10, min(recent, 2000)))

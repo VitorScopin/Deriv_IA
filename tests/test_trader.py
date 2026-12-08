@@ -31,6 +31,10 @@ class FakeEngine:
         self.last_tick = {"R_100": {"epoch": 1000, "quote": 1234.5}}
         self.time_predictors = {}
 
+    @staticmethod
+    def time_key(symbol, minutes):
+        return symbol, 60, minutes
+
     async def ensure_time_predictor(self, symbol, g, h):
         self.time_predictors[(symbol, g, h)] = FakePredictor()
         return self.time_predictors[(symbol, g, h)]

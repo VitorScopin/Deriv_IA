@@ -227,10 +227,9 @@ class Trader:
                 return await self.stop(eng.last_error or "Falha ao conectar", "erro")
             if eng.state == "coletando" and eng.mode == self.config.mode and eng.predictor(self.config.symbol):
                 if self.config.duration:
-                    g = 60 if self.config.duration <= 10 else 300
-                    h = max(1, self.config.duration * 60 // g)
-                    await eng.ensure_time_predictor(self.config.symbol, g, h)
-                    self._pred_key = (self.config.symbol, g, h)
+                    key = eng.time_key(self.config.symbol, self.config.duration)
+                    await eng.ensure_time_predictor(*key)
+                    self._pred_key = key
                 try:
                     bal = await eng.request({"balance": 1})
                     self._currency = (bal.get("balance") or {}).get("currency", "") or "USD"
