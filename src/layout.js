@@ -40,7 +40,7 @@ export const layout=`
     <button id="botStart" type="submit" class="big">▶ Iniciar robô</button><button id="botStopBtn" type="button" class="big danger" hidden>■ Parar robô</button>
     <small>Opera Sobe/Desce no ativo selecionado. Por tempo, a IA prevê com velas e decide a cada vela fechada. Uma operação por vez, com valor fixo (sem martingale). Para sozinho na meta, no stop ou após perdas seguidas.</small>
    </form>
-   <div class="robot-stats"><div><span>RESULTADO</span><strong id="botProfit">0,00</strong></div><div><span>OPERAÇÕES</span><strong id="botTrades">0</strong></div><div><span>ACERTOS</span><strong id="botWins">—</strong></div><div><span>META</span><strong id="botProgress">—</strong></div><div class="progress"><i id="botBar"></i></div><small id="botOpen"></small></div>
+   <div class="robot-stats"><div><span>RESULTADO</span><strong id="botProfit">0,00</strong></div><div><span>OPERAÇÕES</span><strong id="botTrades">0</strong></div><div><span>ACERTOS</span><strong id="botWins">—</strong></div><div><span>META</span><strong id="botProgress">—</strong></div><div class="progress"><i id="botBar"></i></div><small id="botOpen"></small><div class="bot-signal"><span>SINAL AGORA</span><strong id="botSignal">—</strong><small id="botWhy">Inicie o robô para ver por que ele entra ou espera.</small></div></div>
    <div class="robot-log"><span>REGISTRO</span><ol id="botLog"></ol></div>
   </div></article></section>
 

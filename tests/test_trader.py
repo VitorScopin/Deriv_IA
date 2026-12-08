@@ -13,6 +13,8 @@ class FakePredictor:
 
     def __init__(self, total=1000, hits=600):
         self.scores = {"conjunto": Score(total, hits, 0.0)}
+        # sinais recentes entre 50% e 54%: 53% já é forte, 51% é fraco
+        self.results = [{"p_up": 0.5 + (i % 40) / 1000} for i in range(200)]
 
 
 class FakeEngine:
@@ -36,7 +38,7 @@ class FakeEngine:
         return symbol, 60, minutes
 
     async def ensure_time_predictor(self, symbol, g, h):
-        self.time_predictors[(symbol, g, h)] = FakePredictor()
+        self.time_predictors[(symbol, g, h)] = FakePredictor(hits=self.pred.scores["conjunto"].hits)
         return self.time_predictors[(symbol, g, h)]
 
     def predictor(self, symbol):
@@ -64,9 +66,10 @@ class FakeEngine:
         return {}
 
 
-def run_trader(outcomes, cfg, p_up=0.8, rounds=20, key=None):
+def run_trader(outcomes, cfg, p_up=0.8, rounds=20, key=None, hits=600):
     async def scenario():
         eng = FakeEngine(outcomes)
+        eng.pred = FakePredictor(hits=hits)
         t = Trader(eng)
         await t.start(cfg)
         await asyncio.sleep(0.6)  # _wait_ready
@@ -113,8 +116,24 @@ def test_stop_loss():
 
 
 def test_weak_signal_does_not_trade():
-    t, eng = run_trader([True] * 5, TraderConfig(profile="conservador", stake=1, target=5), p_up=0.55, rounds=3)
+    t, eng = run_trader([True] * 5, TraderConfig(profile="moderado", stake=1, target=5), p_up=0.51, rounds=3)
     assert t.session.trades == 0 and not any("buy" in p for p in eng.sent)
+    assert "fraco" in t.signal["reason"]
+
+
+def test_relative_signal_trades_even_when_ai_is_lukewarm():
+    # 53,8% é um sinal "morno" em termos absolutos, mas está entre os mais fortes que a IA deu
+    t, eng = run_trader([True] * 5, TraderConfig(profile="moderado", stake=1, target=1.5), p_up=0.538, rounds=5)
+    assert t.session.trades >= 1
+
+
+def test_conservative_requires_beating_payout_breakeven():
+    # acerto 50% < empate 51,3%: conservador não entra mesmo com sinal forte
+    async def noop():
+        pass
+    t, eng = run_trader([True] * 5, TraderConfig(profile="conservador", stake=1, target=5), p_up=0.6, rounds=3,
+                        hits=500)
+    assert t.session.trades == 0 and "empate" in t.signal["reason"]
 
 
 def test_real_mode_blocked_by_default():

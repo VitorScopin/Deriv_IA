@@ -24,11 +24,13 @@ No card **Robô automático** você escolhe o perfil, o valor base, a meta de lu
 - atingir o stop de perda;
 - ou somar perdas seguidas demais para o perfil.
 
-| Perfil | Sinal mínimo | Histórico exigido | Stop sugerido | Perdas seguidas | Valor |
+| Perfil | Quando entra | Histórico exigido | Stop sugerido | Perdas seguidas | Valor |
 |---|---|---|---|---|---|
-| Conservador | 60% e acerto real acima do empate do payout | 300 previsões | 5x base | 3 | fixo |
-| Moderado | 56% | 150 previsões | 10x base | 5 | fixo |
-| Agressivo | 53% | 50 previsões | 20x base | 8 | até 2x base com mais confiança |
+| Conservador | 5% de sinais mais fortes **e** chance e acerto comprovado acima do empate do payout | 300 previsões | 5x base | 3 | fixo |
+| Moderado | 15% de sinais mais fortes | 150 previsões | 10x base | 5 | fixo |
+| Agressivo | 35% de sinais mais fortes | 50 previsões | 20x base | 8 | até 2x base nos mais fortes |
+
+O mínimo é **relativo**: com 20 métodos votando, a média costuma ficar perto de 50%, então o robô compara o sinal atual com os sinais recentes da própria IA. O card mostra ao vivo o sinal, quanto ele precisa e por que está esperando.
 
 **Duração:** por ticks (horizonte da IA) ou por tempo: 1, 2, 3, 5, 10 ou 15 minutos. Por tempo, a IA usa um previsor separado sobre velas (1 min até 10 min; 5 min para 15 min), prevê o fechamento daqui a N velas e decide a cada vela fechada.
 
@@ -36,7 +38,7 @@ No card **Robô automático** você escolhe o perfil, o valor base, a meta de lu
 
 **Relatório da sessão:** resultado, acerto, retorno, maior queda, melhor/pior operação, desempenho por direção e a tabela de todas as operações (entrada, saída, preços, resultado e acumulado). Cada sessão encerrada fica salva (tabela `sessions`) e pode ser reaberta, baixada em CSV ou impressa/salva em PDF.
 
-Em todos, só compra se a probabilidade da IA for maior que o ponto de empate do payout oferecido. Modo real exige a trava liberada em Configurações, valor dentro do teto por ordem e confirmação digitando REAL. Cada operação do robô fica na tabela `trades` com `source='robo'`.
+Modo real exige a trava liberada em Configurações, valor dentro do teto por ordem e confirmação digitando REAL. Cada operação do robô fica na tabela `trades` com `source='robo'`.
 
 ## Previsão da IA em tempo real
 

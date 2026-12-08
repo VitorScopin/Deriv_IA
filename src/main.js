@@ -80,6 +80,7 @@ function renderTrader(tr){
  show('botTrades',String(tr.trades));show('botWins',tr.trades?tr.wins+' ('+Math.round(tr.wins/tr.trades*100)+'%)':'—');
  const goal=tr.config?.target||0;show('botProgress',goal?Math.max(0,Math.round(tr.profit/goal*100))+'%':'—');$('botBar').style.width=Math.max(0,Math.min(100,goal?tr.profit/goal*100:0))+'%';
  const oc=tr.open_contract;show('botOpen',oc?'Em aberto: '+(oc.type==='CALL'?'SOBE':'DESCE')+' '+oc.stake+' (IA '+Math.round(oc.p*100)+'%)':(tr.reason||''));
+ const sg=tr.signal||{};if(tr.active&&sg.p!=null){show('botSignal',sg.direction+' '+(sg.p*100).toFixed(1)+'%'+(sg.need!=null?' · precisa '+(sg.need*100).toFixed(1)+'%':'')+' · mais forte que '+Math.round((sg.rank||0)*100)+'% dos recentes');$('botSignal').dataset.dir=sg.direction==='SOBE'?'up':'down';show('botWhy',sg.reason||'')}else if(!tr.active){show('botSignal','—');$('botSignal').dataset.dir='';show('botWhy','Inicie o robô para ver por que ele entra ou espera.')}
  real.setTrades(tr.config?.symbol===$('symbol').value?(tr.history||[]):[],tr.config?.symbol===$('symbol').value?tr.open_contract:null);
  reportTick(tr);
  const ol=$('botLog');ol.replaceChildren(...[...(tr.log||[])].map(e=>{const li=document.createElement('li');const tm=document.createElement('time');tm.textContent=new Date(e.t*1000).toLocaleTimeString('pt-BR');li.append(tm,document.createTextNode(e.msg));return li}));

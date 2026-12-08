@@ -7,6 +7,7 @@ e valor dentro do teto por ordem.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import logging
 import time
 from dataclasses import asdict, dataclass, field
@@ -23,8 +24,9 @@ class Profile:
     id: str
     label: str
     description: str
-    threshold: float  # probabilidade mínima na direção escolhida
-    edge: float  # folga exigida acima do ponto de empate do payout
+    percentile: float  # o sinal precisa ser mais forte que esta fração dos sinais recentes
+    require_edge: bool  # exige probabilidade acima do ponto de empate do payout
+    edge: float  # folga acima do empate, quando exigido
     min_samples: int  # previsões conferidas exigidas antes de operar
     min_accuracy: float  # acerto mínimo do conjunto nessas previsões (0 = não exige)
     stop_mult: float  # stop de perda sugerido = valor base x isto
@@ -36,12 +38,14 @@ class Profile:
 PROFILES = {
     p.id: p
     for p in (
-        Profile("conservador", "Conservador", "Só opera com sinal forte e quando a IA já provou acerto acima do empate. Opera pouco.",
-                0.60, 0.03, 300, 0.0, 5, 3, 20, 1.0),
-        Profile("moderado", "Moderado", "Sinal médio, exige um histórico mínimo de previsões conferidas.",
-                0.56, 0.015, 150, 0.0, 10, 5, 8, 1.0),
-        Profile("agressivo", "Agressivo", "Opera com sinais fracos e aumenta o valor (até 2x) quando a confiança sobe. Mais risco.",
-                0.53, 0.0, 50, 0.0, 20, 8, 3, 2.0),
+        Profile("conservador", "Conservador",
+                "Só entra nos 5% de sinais mais fortes, e só se a chance prevista e o acerto já comprovado da IA "
+                "superarem o ponto de empate do payout. Pode ficar muito tempo sem operar.",
+                0.95, True, 0.0, 300, 0.0, 5, 3, 20, 1.0),
+        Profile("moderado", "Moderado", "Entra nos 15% de sinais mais fortes da IA.",
+                0.85, False, 0.0, 150, 0.0, 10, 5, 8, 1.0),
+        Profile("agressivo", "Agressivo", "Entra nos 35% de sinais mais fortes e aumenta o valor (até 2x) nos mais fortes. Opera bastante, mais risco.",
+                0.65, False, 0.0, 50, 0.0, 20, 8, 3, 2.0),
     )
 }
 
@@ -87,6 +91,8 @@ class Trader:
         self._currency = ""
         self._task: asyncio.Task | None = None
         self._pred_key: tuple | None = None  # None = previsor de ticks
+        self._strengths: deque = deque(maxlen=400)  # força dos sinais recentes (|p - 50%|)
+        self.signal: dict = {}
         self.last_report: dict | None = None
 
     # ---- controle ----
@@ -124,6 +130,8 @@ class Trader:
         self.session = Session(state="preparando", started_at=time.time())
         self.last_report = None
         self._pred_key = None
+        self._strengths.clear()
+        self.signal = {}
         self._note(f"Iniciando no perfil {PROFILES[cfg.profile].label}: base {cfg.stake:g}, meta +{cfg.target:g}, "
                    f"stop -{cfg.stop_loss:g}, operações de {self.duration_label()}")
         eng = self.engine
@@ -165,6 +173,7 @@ class Trader:
             "history": s.history[-200:],
             "durations": list(DURATIONS),
             "report_id": (self.last_report or {}).get("id"),
+            "signal": self.signal,
         }
 
     # ---- relatório ----
@@ -247,42 +256,61 @@ class Trader:
 
     def on_prediction(self, symbol: str, pred: dict, key: tuple | None = None) -> None:
         """Chamado pelo motor a cada nova previsão (de ticks, ou de velas quando key é dado)."""
-        if self.session.state != "operando" or symbol != self.config.symbol or self._busy or key != self._pred_key:
+        if not self.active or symbol != self.config.symbol or key != self._pred_key:
+            return
+        predictor = self._predictor()
+        if predictor is not None and not self._strengths:  # começa com a força das previsões já conferidas
+            self._strengths.extend(abs(r["p_up"] - 0.5) for r in predictor.results)
+        choice = self.decide(pred, predictor.scores if predictor else {})
+        self._strengths.append(abs(pred["p_up"] - 0.5))
+        if self.session.state != "operando" or self._busy or choice is None:
             return
         if time.time() - self._last_trade < PROFILES[self.config.profile].cooldown:
+            self.signal["reason"] = "Aguardando o intervalo entre operações"
             return
         self._busy = True
-        asyncio.get_running_loop().create_task(self._consider(pred))
+        asyncio.get_running_loop().create_task(self._consider(pred, choice))
 
-    def decide(self, pred: dict, scores: dict) -> tuple[str, float] | None:
-        """Escolhe CALL/PUT e a probabilidade na direção, ou None se o sinal não basta."""
+    def decide(self, pred: dict, scores: dict) -> tuple[str, float, float] | None:
+        """Escolhe CALL/PUT, a probabilidade na direção e o ranking do sinal (0..1), ou None.
+        O mínimo é relativo: o sinal precisa estar entre os mais fortes que a IA deu recentemente."""
         prof = PROFILES[self.config.profile]
-        p_up = pred["p_up"]
+        p_up = float(pred["p_up"])
         direction, p = ("CALL", p_up) if p_up >= 0.5 else ("PUT", 1 - p_up)
-        if p < prof.threshold:
-            return None
+        strength = p - 0.5
+        hist = sorted(self._strengths)
+        need = hist[min(len(hist) - 1, int(prof.percentile * len(hist)))] if len(hist) >= 30 else None
+        rank = (sum(1 for s in hist if s < strength) / len(hist)) if hist else 0.0
+        sig = {"t": int(time.time()), "direction": "SOBE" if direction == "CALL" else "DESCE", "p": round(p, 4),
+               "need": None if need is None else round(0.5 + need, 4), "rank": round(rank, 3)}
+        self.signal = sig
         ens = scores.get("conjunto")
         if ens is None or ens.total < prof.min_samples:
+            sig["reason"] = f"A IA ainda está aquecendo ({0 if ens is None else ens.total}/{prof.min_samples} previsões conferidas)"
+            return None
+        if need is None:
+            sig["reason"] = "Juntando sinais para saber o que é forte"
+            return None
+        if strength <= 0 or strength < need:
+            sig["reason"] = f"Sinal {p:.1%} ainda fraco: precisa de {0.5 + need:.1%} ou mais"
             return None
         if prof.min_accuracy and ens.hits / max(ens.total, 1) < prof.min_accuracy:
+            sig["reason"] = "Acerto da IA abaixo do mínimo do perfil"
             return None
-        return direction, p
+        sig["reason"] = "Sinal forte: pedindo cotação"
+        return direction, p, rank
 
-    async def _consider(self, pred: dict) -> None:
+    async def _consider(self, pred: dict, choice: tuple) -> None:
         try:
             eng, cfg, prof = self.engine, self.config, PROFILES[self.config.profile]
             predictor = self._predictor()
             if predictor is None:
                 return
-            choice = self.decide(pred, predictor.scores)
-            if choice is None:
-                return
-            direction, p = choice
-            # conservador: só opera se a IA já acerta acima do empate deste payout
+            direction, p, rank = choice
             stake = cfg.stake
-            if prof.max_stake_mult > 1:
-                conf = (p - prof.threshold) / max(1e-9, 1 - prof.threshold)
-                stake = round(cfg.stake * min(prof.max_stake_mult, 1 + conf * (prof.max_stake_mult - 1) * 2), 2)
+            if prof.max_stake_mult > 1:  # agressivo: mais valor nos sinais mais fortes
+                conf = (rank - prof.percentile) / max(1e-9, 1 - prof.percentile)
+                stake = round(cfg.stake * min(prof.max_stake_mult, 1 + max(0.0, conf) * (prof.max_stake_mult - 1)), 2)
             remaining_loss = cfg.stop_loss + self.session.profit
             stake = min(stake, max(0.35, round(remaining_loss, 2)))
             proposal = await eng.request({
@@ -295,14 +323,15 @@ class Trader:
             if ask <= 0 or payout <= 0:
                 return
             breakeven = ask / payout
-            if prof.id == "conservador":
+            if prof.require_edge:
                 ens = predictor.scores["conjunto"]
                 if ens.hits / max(ens.total, 1) < breakeven:
-                    self._note_once("A IA ainda não acerta acima do empate deste payout; conservador aguardando.")
+                    self.signal["reason"] = f"Acerto da IA ({ens.hits / max(ens.total, 1):.1%}) abaixo do empate do payout ({breakeven:.1%})"
+                    self._note_once("Conservador aguardando: a IA ainda não acerta acima do empate deste payout.")
                     return
-            if p < breakeven + prof.edge:
-                self._note_once(f"Sinal {p:.0%} abaixo do necessário ({breakeven + prof.edge:.0%}) para este payout.")
-                return
+                if p < breakeven + prof.edge:
+                    self.signal["reason"] = f"Chance {p:.1%} abaixo do empate do payout ({breakeven + prof.edge:.1%})"
+                    return
             if self.session.state != "operando":
                 return
             if cfg.mode == "real" and ask > eng.settings.real_max_order:
