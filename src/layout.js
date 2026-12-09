@@ -61,6 +61,7 @@ export const layout=`
       <label class="field"><span>Duração</span><select id="botDuration"><option value="0">Ticks (IA)</option><option value="1">1 min</option><option value="2">2 min</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option></select></label>
      </div>
      <p id="botDurHint" class="hint" hidden></p>
+     <label class="check"><input type="checkbox" id="botPractice"><span>Modo treino (só demo): opera mesmo sem vantagem, para testar o robô. Na média perde.</span></label>
      <div class="acct" role="radiogroup"><label><input type="radio" name="acct" value="demo" checked><span>Demo</span></label><label class="real"><input type="radio" name="acct" value="real"><span>Real</span></label></div>
      <select id="botMode" hidden><option value="demo">Demo</option><option value="real">REAL</option></select>
      <button id="botStart" type="submit" class="btn go">Iniciar robô</button><button id="botStopBtn" type="button" class="btn stop" hidden>Parar robô</button>

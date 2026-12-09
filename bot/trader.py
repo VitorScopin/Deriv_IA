@@ -74,6 +74,7 @@ class TraderConfig:
     recovery: str = "nenhuma"  # técnica de recuperação controlada (ver bot/recovery.py)
     recovery_levels: int = 2  # tentativas (martingale) ou ganhos reinvestidos (Soros), de 1 a 3
     accept_unproven: bool = False  # real sem vantagem demonstrada: só com a opção nas Configurações + confirmação
+    practice: bool = False  # modo treino: SÓ na demo, opera sem exigir vantagem para testar o robô de ponta a ponta
 
 
 DURATIONS = (0, 1, 2, 3, 5, 10, 15, 30, 60)
@@ -175,6 +176,8 @@ class Trader:
             raise ValueError(f"Níveis de recuperação devem ficar entre 1 e {MAX_LEVELS}")
         if cfg.target <= 0:
             raise ValueError("Defina uma meta de lucro maior que zero")
+        if cfg.practice and cfg.mode != "demo":
+            raise ValueError("O modo treino só funciona na conta demo")
         prof = PROFILES[cfg.profile]
         if cfg.stop_loss <= 0:
             cfg.stop_loss = round(cfg.stake * prof.stop_mult, 2)
@@ -206,6 +209,8 @@ class Trader:
         self._strengths.clear()
         self.signal = {}
         self.proof = None
+        if cfg.practice:
+            self._note("MODO TREINO (demo): o robô vai operar mesmo sem vantagem, só para testar. Na média isso perde dinheiro de demo.")
         if cfg.mode == "real" and cfg.accept_unproven:
             self._note("ATENÇÃO: conta real SEM vantagem comprovada, liberado por você. Limite diário e teto por ordem valem.")
         self._note(f"Iniciando no perfil {PROFILES[cfg.profile].label}: base {cfg.stake:g}, meta +{cfg.target:g}, "
@@ -532,10 +537,14 @@ class Trader:
         if pw is not None:
             be = 1.0 / (1.0 + self._payout_ratio)
             sig["p_win"], sig["breakeven"] = round(float(pw), 4), round(be, 4)
-            if float(pw) < be + prof.edge:
+            if float(pw) < be + prof.edge and not self.config.practice:
                 sig["reason"] = (f"Sem oportunidade: chance de ganhar {float(pw):.1%} (com empate {float(pred.get('p_tie') or 0):.1%}) "
                                  f"abaixo do empate do payout {be + prof.edge:.1%}")
                 return None
+        if self.config.practice:  # demo de treino: só os filtros de força do sinal valem
+            sig["reason"] = "Modo treino (demo): entrando sem exigir vantagem"
+            sig["practice"] = True
+            return direction, p, rank
         unproven_ok = self._unproven_ok()
         if (prof.require_prospective or (self.config.mode == "real" and not unproven_ok)) and self.enforce_proof:
             rep = self.prospective()
@@ -625,7 +634,7 @@ class Trader:
                                       int((time.monotonic() - t0) * 1000), float(spot) if spot is not None else None)
             except Exception:  # noqa: BLE001
                 pass
-            if prof.require_edge:
+            if prof.require_edge and not cfg.practice:
                 ens = predictor.scores["conjunto"]
                 if ens.hits / max(ens.total, 1) < breakeven:
                     self.signal["reason"] = f"Acerto da IA ({ens.hits / max(ens.total, 1):.1%}) abaixo do empate do payout ({breakeven:.1%})"

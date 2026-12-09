@@ -127,3 +127,27 @@ def test_silent_forex_is_marked_closed_but_silent_synthetic_reconnects():
         with pytest.raises(ConnectionError):
             await e._handle_silent(ws, ["R_100"])
     asyncio.run(go())
+
+
+def _decide(practice, mode="demo"):
+    from tests.test_trader import FakePredictor
+    eng = FakeEngine([])
+    t = Trader(eng)
+    t.enforce_proof = True
+    t.config = TraderConfig(stake=1, target=5, profile="agressivo", practice=practice, mode=mode)
+    t.session = Session(state="operando", started_at=1)
+    t._payout_ratio = 0.86  # empate em 53,8%
+    pred_ = FakePredictor()
+    t._strengths.extend(abs(r["p_up"] - 0.5) for r in pred_.results)
+    pred = {"p_up": 0.6, "p_win_call": 0.502, "p_win_put": 0.39}
+    return t, t.decide(pred, pred_.scores)
+
+
+def test_practice_mode_trades_without_edge_only_on_demo():
+    import pytest
+    t, choice = _decide(False)
+    assert choice is None and "Sem oportunidade" in t.signal["reason"]
+    t, choice = _decide(True)
+    assert choice and choice[0] == "CALL" and "treino" in t.signal["reason"]
+    with pytest.raises(ValueError):
+        t.validate(TraderConfig(stake=1, target=5, practice=True, mode="real"))

@@ -150,6 +150,7 @@ class TraderBody(BaseModel):
     recovery: Literal["nenhuma", "soros", "martingale_curto", "parcial"] = "nenhuma"
     recovery_levels: int = Field(default=2, ge=1, le=3)
     accept_unproven: bool = False
+    practice: bool = False
 
 
 @app.get("/api/trader/status")
