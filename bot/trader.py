@@ -631,7 +631,10 @@ class Trader:
                 sig["reason"] = (f"Livro de sinais: {rep.get('verdict_text', 'sem dados')} "
                                  f"({q.get('n', 0)} sinais acima do empate"
                                  + (f", acerto {q['win_rate']:.1%} vs empate {q['breakeven']:.1%}" if q.get("win_rate") is not None and q.get("breakeven") else "")
-                                 + ")")
+                                 + ")"
+                                 + (". Para operar no real mesmo assim: perfil Agressivo + 'Operar sem vantagem comprovada' "
+                                    "e perda máxima por dia nas Configurações + digitar SEM PROVA ao iniciar"
+                                    if self.config.mode == "real" and not unproven_ok else ""))
                 return None
         needs_proof = prof.require_proof or (self.config.mode == "real" and not unproven_ok)  # no real, prova salvo liberação
         if needs_proof and self.enforce_proof and not (self.proof or {}).get("ok"):
