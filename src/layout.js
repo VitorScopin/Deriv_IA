@@ -33,7 +33,7 @@ export const layout=`
   </section>
 
   <section class="panel chart-panel">
-   <div class="panel-head"><h2>Previsão da IA</h2><span id="predState" class="tag">Aguardando</span><div class="spacer"></div><div class="seg" id="predTf"><button data-d="0" class="on">Ticks</button><button data-d="1">1m</button><button data-d="5">5m</button><button data-d="15">15m</button></div></div>
+   <div class="panel-head"><h2>Previsão da IA</h2><span id="predState" class="tag">Aguardando</span><div class="spacer"></div><div class="seg" id="predTf"><button data-d="0" class="on">Ticks</button><button data-d="1">1m</button><button data-d="5">5m</button><button data-d="15">15m</button><button data-d="60">1h</button></div></div>
    <div id="predChart" class="chart"></div>
    <div class="target-strip">
     <div><span id="tgtWhen">No fim do prazo</span><strong id="tgtPrice" class="num">—</strong><small id="tgtChg" class="num">—</small></div>
@@ -58,8 +58,9 @@ export const layout=`
       <label class="field"><span>Stop de perda</span><input id="botStop" class="num" type="number" min="0" step="0.01" placeholder="auto"></label>
       <label class="field"><span>Recuperação</span><select id="botRecovery"><option value="nenhuma">Nenhuma (valor fixo)</option><option value="soros">Soros (reinveste ganhos)</option><option value="martingale_curto">Martingale curto (até 4x)</option><option value="parcial">Parcial (até 2x, em 3 operações)</option></select></label>
       <label class="field"><span>Níveis</span><select id="botRecLevels"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select></label>
-      <label class="field"><span>Duração</span><select id="botDuration"><option value="0">Ticks (IA)</option><option value="1">1 min</option><option value="2">2 min</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option></select></label>
+      <label class="field"><span>Duração</span><select id="botDuration"><option value="0">Ticks (IA)</option><option value="1">1 min</option><option value="2">2 min</option><option value="3">3 min</option><option value="5">5 min</option><option value="10">10 min</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">60 min</option></select></label>
      </div>
+     <p id="botDurHint" class="hint" hidden></p>
      <div class="acct" role="radiogroup"><label><input type="radio" name="acct" value="demo" checked><span>Demo</span></label><label class="real"><input type="radio" name="acct" value="real"><span>Real</span></label></div>
      <select id="botMode" hidden><option value="demo">Demo</option><option value="real">REAL</option></select>
      <button id="botStart" type="submit" class="btn go">Iniciar robô</button><button id="botStopBtn" type="button" class="btn stop" hidden>Parar robô</button>

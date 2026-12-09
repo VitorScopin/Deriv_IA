@@ -14,6 +14,14 @@ class DerivError(Exception):
         self.code = code
 
 
+def market_message(e: Exception) -> str:
+    code = getattr(e, "code", "") or ""
+    text = str(e)
+    if "closed" in text.lower() or code in ("MarketIsClosed", "MarketIsClosedTryVolatility"):
+        return "Mercado fechado agora (Forex abre de segunda a sexta)"
+    return text
+
+
 Handler = Callable[[dict[str, Any]], Awaitable[None] | None]
 
 

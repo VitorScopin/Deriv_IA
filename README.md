@@ -40,6 +40,12 @@ O mínimo é **relativo**: com 24 métodos votando, a média costuma ficar perto
 
 Modo real exige a trava liberada em Configurações, valor dentro do teto por ordem e confirmação digitando REAL. Cada operação do robô fica na tabela `trades` com `source='robo'`.
 
+### Forex (frxEURUSD etc.)
+
+- A Deriv não aceita Sobe/Desce **em ticks** no Forex e exige prazos mínimos maiores que nos sintéticos. O robô consulta `contracts_for` ao iniciar e recusa, com o motivo e os prazos que servem, um prazo que a Deriv não aceita. A tela desabilita esses prazos ao escolher o ativo. Para Forex há também 30 e 60 min.
+- Forex fecha à noite de sexta e no fim de semana. Mercado fechado não derruba mais a conexão nem os outros ativos: o ativo fica marcado como "mercado fechado", é tentado de novo a cada 5 min e o robô espera em vez de parar.
+- Cotação ou compra recusada pela Deriv (prazo, mercado fechado) não para o robô: ele registra o motivo e tenta de novo depois do intervalo.
+
 ## Previsão da IA em tempo real
 
 O painel tem visual de terminal profissional: barra superior com ativo, cotação, sinal, saldo e conexão; gráficos lado a lado; painel do robô à direita; abas embaixo (relatório, métodos da IA, dígitos, operação manual, carteira); configurações numa gaveta lateral (ícone de engrenagem). Mostra lado a lado o **gráfico real** (ticks ou velas de 1 min, direto da Deriv) e a **previsão da IA** (preço real recente, caminho previsto para os próximos `BOT_HORIZON` ticks, faixa de 95% e setas de acerto/erro das previsões já conferidas). Gráficos feitos com TradingView Lightweight Charts.

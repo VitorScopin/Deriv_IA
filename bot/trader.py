@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .recovery import MAX_LEVELS, MODES as RECOVERY_MODES, RecoveryState, max_multiplier, next_stake, update as recovery_update
+from .deriv_ws import DerivError, market_message
 from .risk import metrics
 
 if TYPE_CHECKING:
@@ -75,7 +76,39 @@ class TraderConfig:
     accept_unproven: bool = False  # real sem vantagem demonstrada: só com a opção nas Configurações + confirmação
 
 
-DURATIONS = (0, 1, 2, 3, 5, 10, 15)
+DURATIONS = (0, 1, 2, 3, 5, 10, 15, 30, 60)
+
+
+def _dur_text(d: int) -> str:
+    return "ticks" if d == 0 else f"{d} min"
+
+
+def allowed_durations(lim: dict | None, horizon: int = 5) -> list[int] | None:
+    """Prazos do robô que a Deriv aceita para Sobe/Desce neste ativo (None = não deu para consultar)."""
+    if lim is None:
+        return None
+    out = []
+    t = lim.get("ticks")
+    if t and t[0] <= horizon <= t[1]:
+        out.append(0)
+    lo, hi = lim.get("min_s"), lim.get("max_s")
+    if lo is not None and hi is not None:
+        out += [d for d in DURATIONS if d and lo <= d * 60 <= hi]
+    return out
+
+
+def duration_problem(lim: dict | None, duration: int, horizon: int = 5) -> str | None:
+    """Explica por que o prazo escolhido não serve neste ativo, ou None se serve (ou não deu para saber)."""
+    ok = allowed_durations(lim, horizon)
+    if ok is None or duration in ok:
+        return None
+    if lim.get("error") and not lim.get("rows"):
+        return lim["error"]
+    alt = ", ".join(_dur_text(d) for d in ok) if ok else "nenhum dos prazos do robô"
+    lo = lim.get("min_s")
+    extra = f" (mínimo da Deriv aqui: {lo // 60 if lo >= 60 else lo} {'min' if lo >= 60 else 's'})" if lo else ""
+    what = "prazo em ticks" if duration == 0 else f"{_dur_text(duration)}"
+    return f"A Deriv não aceita Sobe/Desce de {what} neste ativo{extra}. Prazos que servem: {alt}"
 MIN_STAKE = 0.35  # menor valor aceito pela Deriv
 
 
@@ -191,7 +224,7 @@ class Trader:
 
     def duration_label(self, cfg: TraderConfig | None = None) -> str:
         cfg = cfg or self.config
-        return f"{cfg.duration} min" if cfg.duration else "ticks"
+        return _dur_text(cfg.duration)
 
     async def stop(self, reason: str = "Parado por você", state: str = "parado") -> None:
         if self.session.state in ("parado", "meta", "stop", "erro") and state == "parado":
@@ -228,6 +261,7 @@ class Trader:
             "durations": list(DURATIONS),
             "report_id": (self.last_report or {}).get("id"),
             "signal": self.signal,
+            "market": (getattr(self.engine, "symbol_issues", None) or {}).get(self.config.symbol),
         }
 
     # ---- relatório ----
@@ -296,6 +330,12 @@ class Trader:
             if eng.state == "erro":
                 return await self.stop(eng.last_error or "Falha ao conectar", "erro")
             if eng.state == "coletando" and eng.mode == self.config.mode and eng.predictor(self.config.symbol):
+                limits = getattr(eng, "contract_limits", None)
+                if limits is not None:
+                    why = duration_problem(await limits(self.config.symbol), self.config.duration,
+                                           getattr(eng.settings, "horizon", 5))
+                    if why:
+                        return await self.stop(why, "erro")
                 if self.config.duration:
                     key = eng.time_key(self.config.symbol, self.config.duration)
                     await eng.ensure_time_predictor(*key)
@@ -567,6 +607,12 @@ class Trader:
             except ConnectionError:
                 self.signal["reason"] = "A conexão caiu ao pedir cotação: reconectando sozinho"
                 return
+            except DerivError as e:  # mercado fechado, prazo recusado etc.: não compra, espera e tenta de novo
+                why = market_message(e)
+                self.signal["reason"] = f"Deriv recusou a cotação: {why}"
+                self._note_once(f"Deriv recusou a cotação de {cfg.symbol} ({self.duration_label()}): {why}. Sigo aguardando.")
+                self._last_trade = time.time()  # espera o intervalo antes de pedir outra
+                return
             pr = proposal.get("proposal") or {}
             ask, payout = float(pr.get("ask_price", 0)), float(pr.get("payout", 0))
             if ask <= 0 or payout <= 0:
@@ -612,6 +658,12 @@ class Trader:
                     session.state = "operando" if session is self.session and self.active else session.state
                     return
                 bought = {"buy": found}
+            except DerivError as e:  # a Deriv recusou a compra: com certeza nada foi comprado
+                session.state = "operando" if session is self.session and self.active else session.state
+                self.signal["reason"] = f"Deriv recusou a compra: {market_message(e)}"
+                self._note_once(f"Deriv recusou a compra: {market_message(e)}. Nada foi comprado; sigo aguardando.")
+                self._last_trade = time.time()
+                return
             except Exception as e:  # noqa: BLE001
                 return await self.stop(f"Compra não confirmada ({e}). Confira a carteira antes de reiniciar.", "erro")
             b = bought.get("buy") or {}

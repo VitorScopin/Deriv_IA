@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Any, Callable
 
 from .auth import AuthError, check_mode_allowed, get_ws_url
 from .candles import CandleBuilder
 from .config import CANDLE_GRANULARITIES, Settings
-from .deriv_ws import DerivWS
+from .deriv_ws import DerivError, DerivWS, market_message
 from .predict import Predictor
 from .ledger import Ledger
 from .trader import Trader
@@ -49,6 +50,11 @@ class Engine:
         self.offline_since: float | None = None  # desde quando está sem conexão
         self.next_retry_at: float | None = None
         self._last_msg = 0.0  # última vez que chegou um tick (vigia de conexão muda)
+        self._tick_time: dict[str, float] = {}  # último tick de cada ativo (relógio local)
+        self.live: set[str] = set()  # ativos com assinatura de ticks ativa nesta conexão
+        self.symbol_issues: dict[str, str] = {}  # ativo -> motivo (ex.: mercado fechado)
+        self._sub_failed: set[str] = set()  # assinatura recusada pela Deriv: tentar de novo
+        self._limits: dict[str, tuple[float, dict]] = {}  # cache de contracts_for
         self.trader = Trader(self)
         self.ledger = Ledger(storage)
         storage.drop_unsettled_signals()
@@ -115,14 +121,66 @@ class Engine:
         self.symbols.append(symbol)
         ws = self._ws
         if ws and self.state == "coletando" and not ws.closed.is_set():
+            await self._add_symbol(ws, symbol)
+
+    async def _handle_silent(self, ws: DerivWS, silent: list[str]) -> None:
+        """Ativos sem ticks há mais de STALE_SECONDS. Sintéticos cotam 24 h: silêncio = assinatura
+        morta, reconecta. Forex e afins fecham (noite de sexta, fim de semana): se a conexão
+        responde ao ping, o ativo só fica marcado como sem cotações, sem derrubar nada."""
+        if any(not can_close(x) for x in silent):
+            raise ConnectionError(f"Nenhum tick há {time.time() - self._last_msg:.0f} s")
+        try:
+            await ws.request({"ping": 1})
+        except Exception as e:  # noqa: BLE001
+            raise ConnectionError(f"Sem resposta da Deriv: {e}") from None
+        for x in silent:
+            self.live.discard(x)
+            self.symbol_issues[x] = "Sem cotações agora (mercado fechado?)"
+
+    async def _add_symbol(self, ws: DerivWS, symbol: str) -> bool:
+        """Baixa o histórico e assina os ticks de um ativo. Erro da Deriv (ex.: mercado de Forex
+        fechado no fim de semana) não derruba a conexão: o ativo fica marcado e é tentado de novo."""
+        try:
             await self._backfill(ws, symbol)
+        except DerivError as e:
+            log.warning("Histórico de %s indisponível: %s", symbol, e)
+        try:
             await ws.request({"ticks": symbol, "subscribe": 1})
+        except DerivError as e:
+            if e.code != "AlreadySubscribed":
+                self.symbol_issues[symbol] = market_message(e)
+                self.live.discard(symbol)
+                self._sub_failed.add(symbol)
+                log.warning("Ticks de %s indisponíveis: %s", symbol, e)
+                return False
+        self._sub_failed.discard(symbol)
+        self.symbol_issues.pop(symbol, None)
+        self.live.add(symbol)
+        self._tick_time[symbol] = time.time()
+        return True
 
     async def request(self, payload: dict[str, Any]) -> dict[str, Any]:
         ws = self._ws
         if ws is None or ws.closed.is_set() or self.state != "coletando":
             raise ConnectionError("Motor sem conexão com a Deriv")
         return await ws.request(payload)
+
+    async def contract_limits(self, symbol: str) -> dict | None:
+        """Prazos aceitos pela Deriv para Sobe/Desce (CALL/PUT) neste ativo, via contracts_for.
+        None quando não deu para consultar (sem conexão): quem chama não deve bloquear por isso."""
+        hit = self._limits.get(symbol)
+        if hit and time.time() - hit[0] < 3600:
+            return hit[1]
+        try:
+            res = await self.request({"contracts_for": symbol})
+        except DerivError as e:
+            lim = {"ticks": None, "min_s": None, "max_s": None, "error": market_message(e), "rows": 0}
+            return lim
+        except Exception:  # noqa: BLE001
+            return None
+        lim = parse_rise_fall_limits((res.get("contracts_for") or {}).get("available") or [])
+        self._limits[symbol] = (time.time(), lim)
+        return lim
 
     async def ensure_time_predictor(self, symbol: str, granularity: int, horizon: int) -> Predictor:
         """Previsor por tempo: trabalha com fechamentos de velas e prevê `horizon` velas à frente."""
@@ -178,10 +236,13 @@ class Engine:
             "offline_since": self.offline_since,
             "next_retry_at": self.next_retry_at,
             "trading": bool(getattr(self, "trader", None) and self.trader.active),
+            "live": sorted(self.live),
+            "symbol_issues": dict(self.symbol_issues),
         }
 
     # ---- laço principal com reconexão ----
     STALE_SECONDS = 45.0  # sem nenhum tick por este tempo = conexão muda: reconecta
+    RETRY_CLOSED_SECONDS = 300.0  # tenta de novo os ativos de mercado fechado a cada 5 min
 
     async def _run_forever(self) -> None:
         """Reconecta sozinho, para sempre, com espera crescente (2 s, 4 s, 8 s... até 60 s).
@@ -223,9 +284,10 @@ class Engine:
         self._ws = ws
         await ws.connect()
         try:
-            for symbol in self.symbols:
-                await self._backfill(ws, symbol)
-                await ws.request({"ticks": symbol, "subscribe": 1})
+            self.live.clear()
+            self._sub_failed.clear()
+            for symbol in list(self.symbols):
+                await self._add_symbol(ws, symbol)
             self.state = "coletando"
             self._last_msg = time.time()
             if self.offline_since is not None:
@@ -233,12 +295,19 @@ class Engine:
             self.offline_since = self.next_retry_at = None
             check = min(self.settings.sync_interval, 15)
             last_sync = 0.0
+            last_retry = time.time()
             while not ws.closed.is_set():
                 if self.mode != "public" and time.time() - last_sync >= self.settings.sync_interval:
                     last_sync = time.time()
                     await self.sync_trades(ws)
-                if time.time() - self._last_msg > self.STALE_SECONDS:
-                    raise ConnectionError(f"Nenhum tick há {time.time() - self._last_msg:.0f} s")
+                now = time.time()
+                silent = [x for x in self.live if now - self._tick_time.get(x, now) > self.STALE_SECONDS]
+                if silent:
+                    await self._handle_silent(ws, silent)
+                if now - last_retry >= self.RETRY_CLOSED_SECONDS:
+                    last_retry = now
+                    for x in [x for x in self.symbols if x in self._sub_failed]:
+                        await self._add_symbol(ws, x)
                 try:
                     await asyncio.wait_for(ws.closed.wait(), check)
                 except asyncio.TimeoutError:
@@ -305,7 +374,10 @@ class Engine:
         if symbol is None or epoch is None or quote is None:
             return
         epoch, quote = int(epoch), float(quote)
-        self._last_msg = time.time()
+        self._last_msg = self._tick_time[symbol] = time.time()
+        if symbol not in self.live and symbol in self.symbols:
+            self.live.add(symbol)
+            self.symbol_issues.pop(symbol, None)
         self.ticks_saved += self.storage.add_ticks(symbol, [(epoch, quote)])
         self.last_tick[symbol] = {"epoch": epoch, "quote": quote}
         self.ledger.on_tick(symbol, epoch, quote)
@@ -435,3 +507,44 @@ class Engine:
             offset += 500
         self.trades_synced += total
         return total
+
+
+_UNIT_S = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def _parse_duration(v: Any) -> tuple[int, str] | None:
+    m = re.fullmatch(r"\s*(\d+)\s*([tsmhd])\s*", str(v or ""))
+    return (int(m.group(1)), m.group(2)) if m else None
+
+
+def parse_rise_fall_limits(rows: list[dict]) -> dict:
+    """Lê as linhas de contracts_for e resume os prazos de Sobe/Desce (CALL/PUT sem barreira,
+    início imediato). ticks: (mín, máx) em ticks ou None; min_s/max_s: faixa em segundos."""
+    ticks: list[tuple[int, int]] = []
+    secs: list[tuple[int, int]] = []
+    n = 0
+    for r in rows:
+        if str(r.get("contract_type", "")).upper() not in ("CALL", "PUT"):
+            continue
+        if r.get("barrier_category") not in (None, "", "euro_atm") or r.get("start_type") == "forward":
+            continue
+        lo, hi = _parse_duration(r.get("min_contract_duration")), _parse_duration(r.get("max_contract_duration"))
+        if not lo or not hi:
+            continue
+        n += 1
+        if lo[1] == "t" and hi[1] == "t":
+            ticks.append((lo[0], hi[0]))
+        elif lo[1] != "t" and hi[1] != "t":
+            secs.append((lo[0] * _UNIT_S[lo[1]], hi[0] * _UNIT_S[hi[1]]))
+    return {
+        "ticks": (min(a for a, _ in ticks), max(b for _, b in ticks)) if ticks else None,
+        "min_s": min(a for a, _ in secs) if secs else None,
+        "max_s": max(b for _, b in secs) if secs else None,
+        "rows": n,
+        "error": None if n else "A Deriv não oferece Sobe/Desce neste ativo",
+    }
+
+
+def can_close(symbol: str) -> bool:
+    """Ativos com horário de mercado (Forex, índices de bolsa, commodities). Sintéticos cotam 24 h."""
+    return symbol.startswith(("frx", "OTC_", "WLD"))

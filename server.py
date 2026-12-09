@@ -105,12 +105,23 @@ async def bot_watch(body: WatchBody, request: Request):
     return engine.status()
 
 
+@app.get("/api/limits")
+async def limits(symbol: str, request: Request):
+    """Prazos de Sobe/Desce que a Deriv aceita neste ativo (para a tela desabilitar os que não servem)."""
+    local_only(request)
+    from bot.trader import allowed_durations
+    lim = await engine.contract_limits(symbol)
+    return {"symbol": symbol, "allowed": allowed_durations(lim, engine.settings.horizon), "limits": lim,
+            "market": engine.symbol_issues.get(symbol)}
+
+
 @app.get("/api/predict")
 async def predict(symbol: str, request: Request, recent: int = 300, duration: int = 0):
     """Previsão ao vivo. duration=0: por ticks; 1..15: por tempo (minutos), feita sobre velas."""
     local_only(request)
     if duration:
-        if duration not in (1, 2, 3, 5, 10, 15):
+        from bot.trader import DURATIONS
+        if duration not in DURATIONS:
             raise HTTPException(400, "Duração inválida")
         if engine.predictor(symbol) is None:  # motor ainda carregando o ativo
             return {"symbol": symbol, "ready": False, "engine": engine.status()["state"], "trader": engine.trader.status()}
@@ -135,7 +146,7 @@ class TraderBody(BaseModel):
     stake: float = Field(gt=0)
     target: float = Field(gt=0)
     stop_loss: float = Field(default=0, ge=0)
-    duration: int = Field(default=0, ge=0, le=15)
+    duration: int = Field(default=0, ge=0, le=60)
     recovery: Literal["nenhuma", "soros", "martingale_curto", "parcial"] = "nenhuma"
     recovery_levels: int = Field(default=2, ge=1, le=3)
     accept_unproven: bool = False
