@@ -113,6 +113,8 @@ O software é especializado em Rise/Fall. Tudo que a IA aprende e mede segue as 
 - **Proteções:** conta real (qualquer perfil) e perfil Conservador só operam com vantagem demonstrada no livro prospectivo. O robô por minutos decide no fechamento da vela, o mesmo estado em que foi treinado.
 - **Persistência e desempenho:** árvores, HMM, detector de mudança e calibrações são salvos; o processamento da IA roda fora do laço da conexão, por ativo, e alcança atrasos sem prever cada tick velho.
 
+**Real sem vantagem comprovada (opcional):** em Configurações > Modo real, marque "Permitir o robô no real SEM vantagem comprovada" e defina a perda máxima por dia (obrigatória). A cada início no real, o robô pede para digitar `SEM PROVA`; sem isso, continua exigindo a prova. Nesse modo, martingale e recuperação parcial ficam bloqueados, e o teto por ordem, o stop e o limite diário continuam valendo. O robô ainda só entra quando o próprio modelo vê chance de ganhar acima do empate do payout.
+
 ### Teste de poder (`python -m scripts.avaliar_poder`)
 
 Mercados sintéticos com sementes fixas, 12 mil ticks cada, payout 95% (empate do payout 51,3%):

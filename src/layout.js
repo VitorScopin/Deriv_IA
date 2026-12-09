@@ -151,7 +151,7 @@ export const layout=`
     <p id="cfgStatus" class="hint"></p>
     <label class="field"><span>Conta demo</span><select id="cfgDemo"></select></label>
     <label class="field"><span>Conta real</span><select id="cfgReal"></select></label>
-    <details><summary>Modo real (capital em risco)</summary><label class="field"><span>Teto por ordem</span><input id="cfgMax" class="num" type="number" min="0" step="0.01" value="0"></label><label class="check"><input id="cfgEnableReal" type="checkbox"> Habilitar modo real</label></details>
+    <details><summary>Modo real (capital em risco)</summary><label class="field"><span>Teto por ordem</span><input id="cfgMax" class="num" type="number" min="0" step="0.01" value="0"></label><label class="check"><input id="cfgEnableReal" type="checkbox"> Habilitar modo real</label><label class="field"><span>Perda máxima por dia (robô + manual)</span><input id="cfgDaily" class="num" type="number" min="0" step="0.01" value="0"></label><label class="check"><input id="cfgSkipProof" type="checkbox"> Permitir o robô no real SEM vantagem comprovada</label><p class="hint">Sem vantagem comprovada, a expectativa de cada operação é negativa (em média perde o que o payout desconta). Exige perda máxima por dia e uma confirmação digitada a cada início. Martingale e recuperação parcial ficam bloqueados nesse modo.</p></details>
    </form>
   </div>
  </div>

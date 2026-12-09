@@ -109,3 +109,26 @@ def test_real_mode_requires_proof_for_every_profile():
     assert t.decide({"p_up": 0.8}, sc) is None
     t.config = TraderConfig(profile="agressivo", mode="demo")
     assert t.decide({"p_up": 0.8}, sc) is not None
+
+
+def test_real_unproven_only_with_setting_confirmation_and_daily_limit():
+    import pytest
+    t = Trader(FakeEngine([]))
+    s = t.engine.settings
+    s.enable_real, s.real_max_order = True, 10
+    cfg = TraderConfig(profile="agressivo", mode="real", stake=1, target=5, accept_unproven=True)
+    with pytest.raises(ValueError):
+        t.validate(cfg)  # opção desligada
+    s.real_skip_proof = True
+    with pytest.raises(ValueError):
+        t.validate(cfg)  # sem limite diário
+    s.daily_max_loss = 5
+    with pytest.raises(ValueError):
+        t.validate(TraderConfig(profile="agressivo", mode="real", stake=1, target=5, accept_unproven=True,
+                                recovery="martingale_curto"))
+    t.config = t.validate(cfg)
+    t._strengths.extend([0.01] * 100)
+    sc = {"conjunto": type("S", (), {"total": 1000, "hits": 520})()}
+    assert t.decide({"p_up": 0.8}, sc) is not None  # liberado
+    t.config = TraderConfig(profile="agressivo", mode="real", stake=1, target=5, accept_unproven=False)
+    assert t.decide({"p_up": 0.8}, sc) is None  # sem a confirmação, continua exigindo prova

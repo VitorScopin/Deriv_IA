@@ -72,6 +72,7 @@ class TraderConfig:
     duration: int = 0  # 0 = por ticks (horizonte da IA); >0 = minutos
     recovery: str = "nenhuma"  # técnica de recuperação controlada (ver bot/recovery.py)
     recovery_levels: int = 2  # tentativas (martingale) ou ganhos reinvestidos (Soros), de 1 a 3
+    accept_unproven: bool = False  # real sem vantagem demonstrada: só com a opção nas Configurações + confirmação
 
 
 DURATIONS = (0, 1, 2, 3, 5, 10, 15)
@@ -147,6 +148,13 @@ class Trader:
         if cfg.mode == "real":
             if not s.enable_real or s.real_max_order <= 0:
                 raise ValueError("Modo real bloqueado. Habilite em Configurações com um teto por ordem")
+            if cfg.accept_unproven:
+                if not s.real_skip_proof:
+                    raise ValueError("Operar no real sem vantagem comprovada está desligado nas Configurações")
+                if s.daily_max_loss <= 0:
+                    raise ValueError("Para operar no real sem vantagem comprovada, defina a perda máxima por dia nas Configurações")
+                if cfg.recovery in ("martingale_curto", "parcial"):
+                    raise ValueError("Sem vantagem comprovada, a conta real não aceita recuperação que aumenta o valor depois de perdas")
             top = cfg.stake * max(prof.max_stake_mult, max_multiplier(cfg.recovery))
             if top > s.real_max_order:
                 raise ValueError(f"Com este perfil e recuperação o valor pode chegar a {top:g}, acima do teto por ordem ({s.real_max_order:g})")
@@ -165,6 +173,8 @@ class Trader:
         self._strengths.clear()
         self.signal = {}
         self.proof = None
+        if cfg.mode == "real" and cfg.accept_unproven:
+            self._note("ATENÇÃO: conta real SEM vantagem comprovada, liberado por você. Limite diário e teto por ordem valem.")
         self._note(f"Iniciando no perfil {PROFILES[cfg.profile].label}: base {cfg.stake:g}, meta +{cfg.target:g}, "
                    f"stop -{cfg.stop_loss:g}, operações de {self.duration_label()}")
         eng = self.engine
@@ -392,6 +402,11 @@ class Trader:
             return None, f"Stop de perda atingido: só restam {max(0.0, remaining):.2f} até o limite"
         return min(stake, remaining), ""
 
+    def _unproven_ok(self) -> bool:
+        s = self.engine.settings
+        return bool(self.config.mode == "real" and self.config.accept_unproven and getattr(s, "real_skip_proof", False)
+                    and getattr(s, "daily_max_loss", 0) > 0)
+
     def spec(self) -> str:
         cfg = self.config
         return f"m{cfg.duration}" if cfg.duration else f"t{getattr(self.engine.settings, 'horizon', 5)}"
@@ -479,7 +494,8 @@ class Trader:
                 sig["reason"] = (f"Sem oportunidade: chance de ganhar {float(pw):.1%} (com empate {float(pred.get('p_tie') or 0):.1%}) "
                                  f"abaixo do empate do payout {be + prof.edge:.1%}")
                 return None
-        if (prof.require_prospective or self.config.mode == "real") and self.enforce_proof:
+        unproven_ok = self._unproven_ok()
+        if (prof.require_prospective or (self.config.mode == "real" and not unproven_ok)) and self.enforce_proof:
             rep = self.prospective()
             if rep.get("verdict") != "demonstrada":
                 q = rep.get("qualified") or {}
@@ -488,7 +504,7 @@ class Trader:
                                  + (f", acerto {q['win_rate']:.1%} vs empate {q['breakeven']:.1%}" if q.get("win_rate") is not None and q.get("breakeven") else "")
                                  + ")")
                 return None
-        needs_proof = prof.require_proof or self.config.mode == "real"  # no real, todo perfil precisa de prova
+        needs_proof = prof.require_proof or (self.config.mode == "real" and not unproven_ok)  # no real, prova salvo liberação
         if needs_proof and self.enforce_proof and not (self.proof or {}).get("ok"):
             pf = self.proof
             if pf is None:

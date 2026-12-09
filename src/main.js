@@ -75,7 +75,7 @@ function renderPrediction(s,dur=0){
 // ---------- robô automático ----------
 const money=v=>(v>=0?'+':'')+Number(v||0).toFixed(2);
 const STATES={parado:'Parado',preparando:'Preparando…',operando:'Operando',aguardando:'Em operação',meta:'Meta atingida',stop:'Parado pelo stop',erro:'Erro'};
-let profiles=[],botFormTouched=false;
+let profiles=[],botFormTouched=false,cfgSkip=false;
 function profileInfo(){const p=profiles.find(x=>x.id===$('botProfile').value);if(!p)return;show('botProfileInfo',p.description+' Para após '+p.max_losses+' perdas seguidas.');$('botStop').placeholder='automático: '+(Number($('botStake').value||0)*p.stop_mult).toFixed(2)}
 function renderTrader(tr){
  if(!tr)return;if(!profiles.length&&tr.profiles){profiles=tr.profiles;profileInfo()}
@@ -98,6 +98,7 @@ $('botForm').onsubmit=run(async ev=>{ev?.preventDefault?.();const body={mode:$('
  if(!body.symbol)throw Error('Conecte e escolha um ativo antes de iniciar o robô');
  const msg='Iniciar o robô na conta '+(body.mode==='real'?'REAL (dinheiro de verdade)':'DEMO')+'?\nAtivo: '+body.symbol+'\nPerfil: '+body.profile+'\nValor base: '+body.stake+'\nMeta: +'+body.target+'\nStop: '+(body.stop_loss||'automático')+'\nDuração: '+(body.duration?body.duration+' min':'ticks')+'\n\nO robô compra sozinho até a meta ou o stop.';
  if(!confirm(msg))return;
+ if(body.mode==='real'&&cfgSkip){const v=prompt('Se a validação ainda não demonstrou vantagem, o robô só opera no real com sua confirmação.\nDigite SEM PROVA para operar mesmo assim, ou deixe vazio para exigir a prova.');if(v===null)return;body.accept_unproven=v.trim().toUpperCase()==='SEM PROVA'}
  if(body.mode==='real'&&prompt('Para confirmar o modo REAL, digite REAL')!=='REAL')return;
  botFormTouched=false;renderTrader(await api('/api/trader/start',{method:'POST',body:JSON.stringify(body)}));show('notice','Robô iniciado. Acompanhe o registro no painel.')});
 $('botStopBtn').onclick=run(async()=>{renderTrader(await api('/api/trader/stop',{method:'POST'}))});
@@ -154,10 +155,10 @@ $('portfolio').onclick=run(portfolio);$('profit').onclick=run(async()=>show('his
 // ---------- configurações ----------
 let cfgLoaded=false;
 function accountOptions(el,accounts,type,current){const rows=accounts.filter(a=>a.account_type===type);if(current&&!rows.some(a=>a.account_id===current))rows.unshift({account_id:current,currency:'',balance:null,status:''});el.replaceChildren(...(rows.length?rows:[{account_id:'',none:true}]).map(a=>{const o=document.createElement('option');o.value=a.account_id;o.textContent=a.none?'Nenhuma encontrada':a.account_id+(a.currency?' · '+a.currency:'')+(a.balance!=null?' · saldo '+a.balance:'')+(a.status&&a.status!=='active'?' · inativa':'');return o}));el.value=current||(rows[0]?.account_id??'')}
-function fillConfig(c){$('cfgApp').value=c.app_id||'';$('cfgToken').value='';$('cfgToken').placeholder=c.token?'Salvo ('+c.token+')':'Não configurado';$('cfgMax').value=c.real_max_order||0;$('cfgEnableReal').checked=!!c.enable_real;accountOptions($('cfgDemo'),c.accounts||[],'demo',c.demo_account);accountOptions($('cfgReal'),c.accounts||[],'real',c.real_account);cfgLoaded=true;show('cfgStatus',c.detect_error||(c.accounts?.length?'Contas detectadas: '+c.accounts.length+'.':''))}
+function fillConfig(c){$('cfgApp').value=c.app_id||'';$('cfgToken').value='';$('cfgToken').placeholder=c.token?'Salvo ('+c.token+')':'Não configurado';$('cfgMax').value=c.real_max_order||0;$('cfgEnableReal').checked=!!c.enable_real;$('cfgDaily').value=c.daily_max_loss||0;$('cfgSkipProof').checked=!!c.real_skip_proof;cfgSkip=!!c.real_skip_proof;accountOptions($('cfgDemo'),c.accounts||[],'demo',c.demo_account);accountOptions($('cfgReal'),c.accounts||[],'real',c.real_account);cfgLoaded=true;show('cfgStatus',c.detect_error||(c.accounts?.length?'Contas detectadas: '+c.accounts.length+'.':''))}
 async function loadConfig(){try{let c=await api('/api/config');if(c.app_id&&c.token)c=await api('/api/config/detect',{method:'POST'});fillConfig(c)}catch(e){show('cfgStatus','Servidor local indisponível: '+e.message)}}
-async function saveConfig(extra={}){$('cfgSave').disabled=true;show('cfgStatus','Salvando e consultando a Deriv...');try{const c=await api('/api/config',{method:'POST',body:JSON.stringify({app_id:$('cfgApp').value,token:$('cfgToken').value,enable_real:$('cfgEnableReal').checked,real_max_order:Number($('cfgMax').value)||0,...extra})});fillConfig(c);if(!c.detect_error)show('cfgStatus','Salvo. '+(c.accounts?.length?'Contas detectadas: '+c.accounts.length+'. ':'')+'Conecte de novo para usar os novos dados.')}catch(e){show('cfgStatus',e.message)}finally{$('cfgSave').disabled=false}}
-$('configForm').onsubmit=ev=>{ev.preventDefault();if($('cfgEnableReal').checked&&!confirm('Habilitar o modo REAL? Ordens reais podem gerar perdas.'))return;saveConfig()};
+async function saveConfig(extra={}){$('cfgSave').disabled=true;show('cfgStatus','Salvando e consultando a Deriv...');try{const c=await api('/api/config',{method:'POST',body:JSON.stringify({app_id:$('cfgApp').value,token:$('cfgToken').value,enable_real:$('cfgEnableReal').checked,real_max_order:Number($('cfgMax').value)||0,real_skip_proof:$('cfgSkipProof').checked,daily_max_loss:Number($('cfgDaily').value)||0,...extra})});fillConfig(c);if(!c.detect_error)show('cfgStatus','Salvo. '+(c.accounts?.length?'Contas detectadas: '+c.accounts.length+'. ':'')+'Conecte de novo para usar os novos dados.')}catch(e){show('cfgStatus',e.message)}finally{$('cfgSave').disabled=false}}
+$('configForm').onsubmit=ev=>{ev.preventDefault();if($('cfgEnableReal').checked&&!confirm('Habilitar o modo REAL? Ordens reais podem gerar perdas.'))return;if($('cfgSkipProof').checked&&!cfgSkip&&!confirm('Permitir o robô na conta REAL sem vantagem comprovada? A validação ainda não mostrou que a IA ganha do payout: o esperado é perder dinheiro aos poucos.'))return;saveConfig()};
 $('cfgDemo').onchange=()=>cfgLoaded&&saveConfig({demo_account:$('cfgDemo').value});
 $('cfgReal').onchange=()=>cfgLoaded&&saveConfig({real_account:$('cfgReal').value});
 

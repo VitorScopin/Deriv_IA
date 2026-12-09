@@ -34,6 +34,8 @@ class Settings:
     real_max_order: float = field(default_factory=lambda: _float("DERIV_REAL_MAX_ORDER", 0.0))
     # perda máxima por dia somando robô e operações manuais sincronizadas (0 = sem limite)
     daily_max_loss: float = field(default_factory=lambda: _float("BOT_DAILY_MAX_LOSS", 0.0))
+    # permite o robô no real sem vantagem demonstrada (exige limite diário e confirmação a cada início)
+    real_skip_proof: bool = field(default_factory=lambda: os.getenv("DERIV_REAL_SKIP_PROOF", "false").lower() == "true")
     db_path: str = field(default_factory=lambda: os.getenv("BOT_DB_PATH", "data/deriv_ia.db"))
     mode: str = field(default_factory=lambda: os.getenv("BOT_MODE", "public").lower())
     symbols: list[str] = field(default_factory=lambda: _list("BOT_SYMBOLS", "R_100,R_50,1HZ100V"))

@@ -138,6 +138,7 @@ class TraderBody(BaseModel):
     duration: int = Field(default=0, ge=0, le=15)
     recovery: Literal["nenhuma", "soros", "martingale_curto", "parcial"] = "nenhuma"
     recovery_levels: int = Field(default=2, ge=1, le=3)
+    accept_unproven: bool = False
 
 
 @app.get("/api/trader/status")
@@ -338,6 +339,8 @@ def _config_view(detect_error: str = "") -> dict:
         "detect_error": detect_error,
         "enable_real": settings.enable_real,
         "real_max_order": settings.real_max_order,
+        "real_skip_proof": settings.real_skip_proof,
+        "daily_max_loss": settings.daily_max_loss,
     }
 
 
@@ -369,6 +372,8 @@ class ConfigBody(BaseModel):
     real_account: str | None = None
     enable_real: bool = False
     real_max_order: float = 0.0
+    real_skip_proof: bool = False
+    daily_max_loss: float = 0.0
 
 
 @app.get("/api/config")
@@ -391,7 +396,13 @@ async def save_config(body: ConfigBody, request: Request):
         raise HTTPException(400, "Teto por ordem inválido")
     if body.enable_real and body.real_max_order <= 0:
         raise HTTPException(400, "Para habilitar o modo real, defina um teto por ordem maior que zero")
+    if not math.isfinite(body.daily_max_loss) or body.daily_max_loss < 0:
+        raise HTTPException(400, "Perda máxima por dia inválida")
+    if body.real_skip_proof and (not body.enable_real or body.daily_max_loss <= 0):
+        raise HTTPException(400, "Para operar no real sem vantagem comprovada, habilite o modo real e defina a perda máxima por dia")
     values = {
+        "DERIV_REAL_SKIP_PROOF": "true" if body.real_skip_proof else "false",
+        "BOT_DAILY_MAX_LOSS": f"{body.daily_max_loss:g}",
         "DERIV_APP_ID": body.app_id.strip(),
         "DERIV_ENABLE_REAL": "true" if body.enable_real else "false",
         "DERIV_REAL_MAX_ORDER": f"{body.real_max_order:g}",
@@ -406,6 +417,8 @@ async def save_config(body: ConfigBody, request: Request):
     settings.app_id = values["DERIV_APP_ID"]
     settings.enable_real = body.enable_real
     settings.real_max_order = body.real_max_order
+    settings.real_skip_proof = body.real_skip_proof
+    settings.daily_max_loss = body.daily_max_loss
     error = await _detect_and_save() if settings.app_id and _config_view()["token"] else ""
     return JSONResponse(_config_view(error), headers={"Cache-Control": "no-store"})
 
