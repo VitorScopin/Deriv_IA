@@ -101,6 +101,32 @@ Todas passam pelo gerente de risco: o valor nunca passa do que falta até o stop
 
 Se a conexão com a Deriv cair (internet, servidor, ou conexão "muda" sem ticks por 45 s), o motor reconecta sozinho, para sempre, esperando 2 s, 4 s, 8 s... até 60 s entre tentativas. Só desiste se o App ID ou o token forem recusados. Enquanto estiver fora do ar, o robô não abre operações e não para: retoma sozinho quando voltar. Os ticks perdidos são baixados e passados para a IA. Contratos abertos continuam sendo acompanhados; se a conexão cair no meio de uma compra, o robô confere a carteira depois de reconectar.
 
+## Metodologia Rise/Fall (revisão de dez/2026)
+
+O software é especializado em Rise/Fall. Tudo que a IA aprende e mede segue as regras do contrato:
+
+- **Alvo igual ao contrato:** entrada no tick seguinte à decisão; saída no N-ésimo tick depois da entrada (por ticks) ou no tick do vencimento (por minutos, conferido pelos ticks reais, não por velas); **empate perde**. A chance de empate é estimada à parte e a decisão usa a **chance de ganhar** = P(sobe | mexe) × (1 − P(empate)).
+- **Decisão por valor esperado:** nenhum perfil aposta se a chance de ganhar não superar o empate do payout (payout real das cotações salvas) mais a folga do perfil.
+- **Calibração por método:** cada indicador passa por uma calibração online (Platt) que começa encolhida; um indicador só ganha voz quando os resultados mostram quanto vale cada nível dele. A calibração final não pode inverter o conjunto e tem intercepto travado.
+- **Avaliação contra o acaso:** cada método tem ganho de log-loss contra a moeda, com intervalo de 99% (corrigido pela sobreposição das previsões). Métodos "prejudiciais" saem do conjunto. A tela mostra quantos métodos são de fato independentes (no teste, ~5 de 22: Bollinger, z-score e CCI, por exemplo, têm correlação 0,98 a 1,0).
+- **Livro de sinais prospectivo** (`signals`): cada previsão é registrada antes do resultado, um sinal por vez por ativo e prazo (sem sobreposição), e conferida pelas regras acima. Mede calibração com intervalos de confiança, acerto acima do empate, valor esperado com intervalo e chance de ser sorte corrigida pelo número de ativos/prazos olhados. Veredito "vantagem demonstrada" exige 200+ sinais acima do empate, p < 1% e valor esperado com intervalo todo positivo.
+- **Proteções:** conta real (qualquer perfil) e perfil Conservador só operam com vantagem demonstrada no livro prospectivo. O robô por minutos decide no fechamento da vela, o mesmo estado em que foi treinado.
+- **Persistência e desempenho:** árvores, HMM, detector de mudança e calibrações são salvos; o processamento da IA roda fora do laço da conexão, por ativo, e alcança atrasos sem prever cada tick velho.
+
+### Teste de poder (`python -m scripts.avaliar_poder`)
+
+Mercados sintéticos com sementes fixas, 12 mil ticks cada, payout 95% (empate do payout 51,3%):
+
+| Mercado | Sinais acima do empate | Acerto neles | Valor esperado / 1 | p | Veredito |
+|---|---|---|---|---|---|
+| Aleatório (semente 11) | 326 | 49,1% | −0,043 | 0,80 | sem vantagem |
+| Aleatório (semente 12) | 318 | 45,0% | −0,123 | 0,99 | sem vantagem |
+| Aleatório (semente 13) | 294 | 51,4% | +0,002 | 0,51 | sem vantagem |
+| Memória fraca (φ = 0,3) | 400 | 51,3% | −0,001 | 0,53 | sem vantagem |
+| Memória forte (φ = 0,5) | 1150 | 55,4% | +0,080 | 0,003 | **vantagem demonstrada** |
+
+Leitura: o sistema não inventou vantagem em nenhum mercado aleatório e encontrou a vantagem forte. A memória fraca não sobrevive à regra de entrada no tick seguinte (o melhor previsor possível acerta 51,5%, praticamente o empate do payout), então "sem vantagem" é a resposta correta.
+
 Aviso honesto: índices sintéticos da Deriv são gerados aleatoriamente, e estudos como o [dukepsk-lab/OPX](https://github.com/dukepsk-lab/OPX) concluem que IA não vence opções binárias de 1 minuto. Esses recursos servem para o robô **evitar** entradas ruins, não para garantir lucro. Use a conta demo.
 
 ## Motor do robô (etapa 1)

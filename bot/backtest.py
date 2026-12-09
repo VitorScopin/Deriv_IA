@@ -35,6 +35,7 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
     pred.tree = TreeModel(background=False)  # determinístico: nada de treino em paralelo
     trader = Trader(SimpleNamespace())
     trader.enforce_proof = False  # o próprio backtest é a prova
+    trader._payout_ratio = payout  # a decisão por valor esperado usa o mesmo payout do backtest
     trader.config = TraderConfig(symbol=symbol, profile=profile, stake=stake)
     prof = PROFILES[profile]
     breakeven = 1 / (1 + payout)

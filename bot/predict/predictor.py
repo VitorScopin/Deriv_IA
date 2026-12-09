@@ -10,6 +10,8 @@ Quando esse prazo passa, o resultado real é conferido e:
 from __future__ import annotations
 
 import math
+import pickle
+import threading
 from collections import deque
 from dataclasses import dataclass, field
 from statistics import NormalDist
@@ -75,6 +77,11 @@ class Pending:
     tree_x: list | None = None
     meta_x: list | None = None
     p_meta: float = 0.5
+    # contrato por tempo: entrada = 1º tick depois da decisão; saída = tick no vencimento
+    raw: dict | None = None  # saída bruta de cada método, antes da calibração
+    decision_epoch: int | None = None
+    entry: float | None = None
+    entry_epoch: int | None = None
 
 
 @dataclass
@@ -87,6 +94,7 @@ class Predictor:
     lr: float = 0.02  # taxa de aprendizado da regressão logística
     pip_size: int = 2
     bars_mode: bool = False  # True quando cada ponto é uma vela (previsão por tempo)
+    contract_seconds: int = 0  # >0: o resultado é conferido pelos ticks reais, como o contrato por tempo da Deriv
     prices: deque = field(default_factory=lambda: deque(maxlen=5000))
     opens: deque = field(default_factory=lambda: deque(maxlen=5000))
     highs: deque = field(default_factory=lambda: deque(maxlen=5000))
@@ -119,13 +127,25 @@ class Predictor:
         self.last_drift: int | None = None  # previsão conferida em que a última mudança foi detectada
         self.resolved = 0
         self.hmm = VolHMM()
-        self.trained_until: int | None = None  # época do último tick já usado no aprendizado (evita aprender duas vezes)  # regime de volatilidade calmo/agitado (HMM, como no hmmlearn)
+        self.trained_until: int | None = None  # época do último tick já usado no aprendizado (evita aprender duas vezes)
+        self.lock = threading.RLock()  # o processamento roda fora do laço da conexão; a tela lê com este cadeado
+        self.tie_rate = 0.0  # chance de empate no prazo (no Rise/Fall padrão, empate perde)
+        self.tie_n = 0
+        self.pending_ct: deque = deque()  # previsões esperando o resultado pelos ticks reais
+        self._prev_tick: tuple[int, float] | None = None
+        # avaliação de cada método contra o acaso: soma e soma dos quadrados do ganho de log-loss
+        self.skill: dict[str, list[float]] = {m: [0.0, 0.0, 0] for m in [*METHODS, "conjunto"]}
+        self.signal_hist: deque = deque(maxlen=1500)  # sinais dos métodos já conferidos (para redundância)
+        # calibração de cada método (Platt online): p = sigmoid(a * logit(p_bruto) + b). Começa encolhida
+        # (a = 0,3): um indicador só ganha voz depois de provar, nos resultados, quanto vale cada nível dele.
+        self.mcal: dict[str, list[float]] = {m: [0.3, 0.0] for m in METHODS}
 
     # ---- estado salvo no banco ----
     def state(self) -> dict:
         return {"weights": self.weights, "coef": self.coef, "scores": {k: vars(v) for k, v in self.scores.items()},
                 "band_scale": self.band_scale, "platt": self.platt, "meta_coef": self.meta_coef, "meta_n": self.meta_n,
-                "trained_until": int(self.epochs[-1]) if self.epochs else self.trained_until, "version": 2}
+                "trained_until": int(self.epochs[-1]) if self.epochs else self.trained_until, "version": 3,
+                "tie_rate": self.tie_rate, "tie_n": self.tie_n, "skill": self.skill, "mcal": self.mcal}
 
     def price_stats(self) -> dict:
         e = list(self.price_err)
@@ -153,6 +173,17 @@ class Predictor:
             self.trained_until = int(state["trained_until"]) if state.get("trained_until") is not None else None
         except (TypeError, ValueError):
             self.trained_until = None
+        try:
+            self.tie_rate = float(state.get("tie_rate", 0.0))
+            self.tie_n = int(state.get("tie_n", 0))
+        except (TypeError, ValueError):
+            pass
+        for k, v in (state.get("mcal") or {}).items():
+            if k in self.mcal and isinstance(v, list) and len(v) == 2:
+                self.mcal[k] = [float(v[0]), float(v[1])]
+        for k, v in (state.get("skill") or {}).items():
+            if k in self.skill and isinstance(v, list) and len(v) == 3:
+                self.skill[k] = [float(v[0]), float(v[1]), float(v[2])]
         pl = state.get("platt") or []
         if len(pl) == 2:
             self.platt = [float(v) for v in pl]
@@ -168,7 +199,11 @@ class Predictor:
                 self.scores[k] = Score(int(v.get("total", 0)), int(v.get("hits", 0)), float(v.get("brier", 0)))
 
     # ---- fluxo de ticks ----
-    def on_tick(self, epoch: int, quote: float, learn: bool = True, ohlc: tuple | None = None) -> dict | None:
+    def on_tick(self, epoch: int, quote: float, learn: bool = True, ohlc: tuple | None = None,
+                predict: bool = True, decision_epoch: int | None = None) -> dict | None:
+        """Um novo ponto (tick, ou vela fechada no modo por tempo). `predict=False` só aprende
+        (usado para alcançar um atraso sem prever cada tick). `decision_epoch`: no modo por tempo
+        ao vivo, a hora real da decisão; o resultado então vem dos ticks (on_contract_tick)."""
         self.prices.append(float(quote))
         self.epochs.append(int(epoch))
         o, h, l = (ohlc[0], ohlc[1], ohlc[2]) if ohlc else (quote, quote, quote)
@@ -176,14 +211,43 @@ class Predictor:
         self.count += 1
         if learn:
             self._resolve()
+        if not predict:
+            return None
         pred = self._predict()
         if pred is not None:
             tg = pred["target"]
-            self.pending.append(Pending(self.count, float(quote), pred["probs"], pred["p_up"], pred["features"], int(epoch),
-                                        tg["median"], tg["low"], tg["high"], pred.pop("_tree_x", None),
-                                        pred.pop("_meta_x", None), pred["meta"]))
+            pd = Pending(self.count, float(quote), pred["probs"], pred["p_up"], pred["features"], int(epoch),
+                         tg["median"], tg["low"], tg["high"], pred.pop("_tree_x", None),
+                         pred.pop("_meta_x", None), pred["meta"], pred.pop("_raw", None))
+            if self.contract_seconds and decision_epoch is not None:
+                pd.decision_epoch = int(decision_epoch)
+                self.pending_ct.append(pd)
+            else:
+                self.pending.append(pd)
             self.last = pred
         return pred
+
+    def on_contract_tick(self, epoch: int, quote: float) -> None:
+        """Modo por tempo: confere as previsões pelas regras do contrato. Entrada = primeiro tick depois
+        da decisão; saída = tick no vencimento (o último tick até entrada + prazo)."""
+        epoch, quote = int(epoch), float(quote)
+        S = self.contract_seconds
+        done = []
+        for p in self.pending_ct:
+            if p.entry is None:
+                if epoch > p.decision_epoch:
+                    p.entry, p.entry_epoch = quote, epoch
+                continue
+            expiry = p.entry_epoch + S
+            if epoch >= expiry:
+                exit_q = quote if epoch == expiry or self._prev_tick is None else self._prev_tick[1]
+                done.append((p, exit_q))
+        for p, exit_q in done:
+            self.pending_ct.remove(p)
+            self._learn(p, p.entry, exit_q, exit_q)
+        self._prev_tick = (epoch, quote)
+        while len(self.pending_ct) > 200:  # proteção: nunca acumula sem fim
+            self.pending_ct.popleft()
 
     def peek(self, epoch: int, quote: float, ohlc: tuple | None = None) -> dict | None:
         """Previsão provisória com a vela ainda em formação, sem aprender nem guardar nada.
@@ -205,6 +269,7 @@ class Predictor:
         if pred is not None:
             pred.pop("_tree_x", None)
             pred.pop("_meta_x", None)
+            pred.pop("_raw", None)
             self.live = pred
         return pred
 
@@ -248,6 +313,8 @@ class Predictor:
         tree_x = list(f) + list(a.get("factors") or [])
         p_tree, di, ood = self.tree.predict(tree_x)
         probs["arvores"] = _clip(p_tree)
+        raw = dict(probs)
+        probs = {m: _clip(_sigmoid(self.mcal[m][0] * _logit(raw[m]) + self.mcal[m][1])) for m in METHODS}
         p_agit = self.hmm.update(np.diff(np.log(x[-2000:])))
         since_drift = None if self.last_drift is None else self.resolved - self.last_drift
         self.context = {**self.context, "di": None if di is None else round(di, 2), "fora_do_padrao": ood,
@@ -256,8 +323,9 @@ class Predictor:
                         "p_agitado": None if p_agit is None else round(p_agit, 2),
                         "mudancas": self.drift.changes, "desde_mudanca": since_drift}
         pat = (None, None, a["neighbors"]) if a["neighbors"] else None
-        total_w = sum(self.weights.values()) or 1.0
-        p_up = _clip(sum(self.weights[m] * probs[m] for m in METHODS) / total_w, 0.01, 0.99)
+        active = [m for m in METHODS if self.method_status(m) != "prejudicial"]
+        total_w = sum(self.weights[m] for m in active) or 1.0
+        p_up = _clip(sum(self.weights[m] * probs[m] for m in active) / total_w, 0.01, 0.99)
         p_cal = _clip(_sigmoid(self.platt[0] * _logit(p_up) + self.platt[1]), 0.01, 0.99)
         # meta-rotulagem: características que dizem quando o conjunto costuma acertar
         side = 1.0 if p_up >= 0.5 else -1.0
@@ -270,12 +338,16 @@ class Predictor:
                   0.0 if p_agit is None else p_agit - 0.5]
         meta = _clip(_sigmoid(sum(c * v for c, v in zip(self.meta_coef, meta_x))), 0.01, 0.99)
         price = float(x[-1])
+        # chance de GANHAR o contrato: subida/descida condicionais ao movimento x (1 - chance de empate)
+        p_move = 1.0 - self.tie_rate
+        p_win_call, p_win_put = p_cal * p_move, (1 - p_cal) * p_move
         fc = self._forecast_path(price, p_up, sigma, a.get("analogs"), a.get("stats_paths"))
         return {"symbol": self.symbol, "epoch": int(self.epochs[-1]), "price": price, "horizon": self.horizon,
-                "p_up": p_up, "p_cal": p_cal, "meta": meta, "meta_ready": self.meta_n >= 100, "ood": ood, "di": di,
+                "p_up": p_up, "p_cal": p_cal, "meta": meta, "p_tie": self.tie_rate,
+                "p_win_call": p_win_call, "p_win_put": p_win_put, "meta_ready": self.meta_n >= 100, "ood": ood, "di": di,
                 "since_drift": since_drift,
                 "probs": probs, "features": f, "sigma": sigma, **fc,
-                "neighbors": pat[2] if pat else 0, "_tree_x": tree_x, "_meta_x": meta_x}
+                "neighbors": pat[2] if pat else 0, "_tree_x": tree_x, "_meta_x": meta_x, "_raw": raw}
 
     def _forecast_path(self, price: float, p_up: float, sigma: float, an: dict | None,
                        stats: dict | None = None) -> dict:
@@ -337,26 +409,56 @@ class Predictor:
 
     # ---- aprendizado ----
     def _resolve(self) -> None:
-        price = self.prices[-1]
-        while self.pending and self.count - self.pending[0].index >= self.horizon:
+        """Confere previsões com a regra do Rise/Fall: a entrada é o tick SEGUINTE à decisão
+        e a saída é o N-ésimo tick depois da entrada (em velas: abertura da próxima e fechamento N velas depois)."""
+        H = self.horizon
+        n = len(self.prices)
+        while self.pending and self.count - self.pending[0].index >= H + (0 if self.bars_mode else 1):
             p = self.pending.popleft()
+            back = self.count - p.index  # quantos pontos depois da decisão estamos
+            if back > n - 1:
+                continue
+            if self.bars_mode:  # aproximação por velas: entra na abertura da vela seguinte
+                entry = self.opens[n - back]
+                exit_q = self.prices[n - back + H - 1]
+                at_h = exit_q
+            else:
+                entry = self.prices[n - back]
+                exit_q = self.prices[n - back + H]
+                at_h = self.prices[n - back + H - 1]
+            self._learn(p, entry, exit_q, at_h)
+
+    def _learn(self, p: Pending, entry: float, price: float, at_h: float) -> None:
+        if True:
             if p.median:
-                inside = p.low <= price <= p.high
-                self.price_err.append((abs(price - p.median), abs(price - p.price), inside))
+                inside = p.low <= at_h <= p.high
+                self.price_err.append((abs(at_h - p.median), abs(at_h - p.price), inside))
                 self.band_scale = min(4.0, max(0.25, self.band_scale * math.exp(0.02 * ((0.0 if inside else 1.0) - 0.2))))
-            if price == p.price:
+            tie = price == entry
+            self.tie_n += 1
+            k = max(0.002, 1.0 / self.tie_n)  # média que esquece devagar (~500 resultados)
+            self.tie_rate += k * (float(tie) - self.tie_rate)
+            if tie:
                 # empate: os métodos não aprendem nada, mas no Rise/Fall padrão o contrato perde;
                 # por isso conta como erro do conjunto, para o acerto medido não ficar otimista
                 sc = self.scores["conjunto"]
                 sc.total += 1
                 sc.brier += max(p.ensemble, 1 - p.ensemble) ** 2
                 self.results.append({"epoch": p.epoch, "p_up": p.ensemble, "up": None, "hit": False})
-                continue
-            up = price > p.price
+                return
+            up = price > entry
+            # ganho de log-loss contra o acaso (0,5), por método: base da avaliação estatística
+            for m, prob in [*p.probs.items(), ("conjunto", p.ensemble)]:
+                if m in self.skill:
+                    q = min(0.999, max(0.001, prob if up else 1 - prob))
+                    g = math.log(q) + math.log(2)
+                    s = self.skill[m]  # média que esquece devagar (~1000 resultados): um método pode se recuperar
+                    s[0] = s[0] * 0.999 + g; s[1] = s[1] * 0.999 + g * g; s[2] = s[2] * 0.999 + 1
+            self.signal_hist.append([p.probs.get(m, 0.5) - 0.5 for m in M.BASE_METHODS])
             for m, prob in p.probs.items():
                 self.scores[m].add(prob, up)
                 loss = -math.log(prob if up else 1 - prob)
-                self.weights[m] *= math.exp(-self.eta * (loss - math.log(2)) / 10)
+                self.weights[m] *= math.exp(-self.eta * (loss - math.log(2)) * 0.3)  # Hedge: ~0,15 por resultado
             s = sum(self.weights.values())
             self.weights = {m: max(w / s, 0.005) for m, w in self.weights.items()}
             s = sum(self.weights.values())
@@ -365,8 +467,10 @@ class Predictor:
             # calibração de Platt: um passo de gradiente em (a, b)
             z = _logit(p.ensemble)
             pc = _sigmoid(self.platt[0] * z + self.platt[1])
-            self.platt[0] += 0.01 * (float(up) - pc) * z
-            self.platt[1] += 0.01 * (float(up) - pc)
+            # inclinação nunca negativa (a calibração não inverte o conjunto) e intercepto quase fixo:
+            # um intercepto livre só aprende a sequência recente de altas/baixas, não informação
+            self.platt[0] = max(0.0, min(3.0, self.platt[0] + 0.01 * (float(up) - pc) * z))
+            self.platt[1] = max(-0.04, min(0.04, self.platt[1] + 0.0005 * (float(up) - pc)))
             # meta-rotulagem: o conjunto acertou?
             if p.meta_x is not None:
                 hit = float((p.ensemble >= 0.5) == up)
@@ -382,13 +486,100 @@ class Predictor:
                 n = len(self.weights)
                 self.weights = {m: 0.5 * w + 0.5 / n for m, w in self.weights.items()}
             # regressão logística: um passo de gradiente
-            err = float(up) - p.probs["aprendizado"]
+            # calibração de cada método: um passo de gradiente
+            if p.raw:
+                y = float(up)
+                for m, rv in p.raw.items():
+                    if m in self.mcal:
+                        z = _logit(rv)
+                        a_, b_ = self.mcal[m]
+                        e = y - _sigmoid(a_ * z + b_)
+                        self.mcal[m] = [max(-3.0, min(3.0, a_ + 0.01 * e * z)), max(-0.04, min(0.04, b_ + 0.0005 * e))]
+            err = float(up) - (p.raw or p.probs)["aprendizado"]
             self.coef[0] += self.lr * err
             for i, v in enumerate(p.features):
                 self.coef[i + 1] = self.coef[i + 1] * (1 - 1e-4) + self.lr * err * v
             self.results.append({"epoch": p.epoch, "p_up": p.ensemble, "up": up, "hit": (p.ensemble >= 0.5) == up})
             self.resolved_log.append({"epoch": p.epoch, "price": p.price, "outcome_price": price, "up": up,
                                       "p_up": p.ensemble, "probs": p.probs})
+
+    # ---- modelos que não cabem em JSON (árvores, HMM, detector de mudança) ----
+    def blobs(self) -> bytes:
+        t = self.tree
+        with t._lock:
+            tree = {"model": t.model, "mu": t.mu, "sd": t.sd, "thr": t.di_threshold, "X": list(t.X), "y": list(t.y),
+                    "trainings": t.trainings}
+        data = {"v": 1, "tree": tree, "hmm": {"var": self.hmm.var, "A": self.hmm.A, "pi": self.hmm.pi},
+                "drift": {"window": list(self.drift.window), "changes": self.drift.changes},
+                "signal_hist": list(self.signal_hist)}
+        return pickle.dumps(data, protocol=pickle.HIGHEST_PROTOCOL)
+
+    def load_blobs(self, blob: bytes | None) -> None:
+        """Só carrega o que este próprio app gravou no banco local."""
+        if not blob:
+            return
+        try:
+            d = pickle.loads(blob)
+            tr = d.get("tree") or {}
+            t = self.tree
+            with t._lock:
+                t.model, t.mu, t.sd, t.di_threshold = tr.get("model"), tr.get("mu"), tr.get("sd"), tr.get("thr")
+                t.X.extend(tr.get("X") or []); t.y.extend(tr.get("y") or [])
+                t.trainings = int(tr.get("trainings") or 0)
+            hm = d.get("hmm") or {}
+            if hm.get("var") is not None:
+                self.hmm.var, self.hmm.A, self.hmm.pi = hm["var"], hm["A"], hm["pi"]
+            dr = d.get("drift") or {}
+            self.drift.window.extend(dr.get("window") or [])
+            self.drift.changes = int(dr.get("changes") or 0)
+            self.signal_hist.extend(d.get("signal_hist") or [])
+        except Exception:  # noqa: BLE001  modelo antigo ou corrompido: começa do zero
+            pass
+
+    # ---- avaliação estatística dos métodos ----
+    MIN_EVAL = 300
+
+    def method_skill(self, m: str) -> dict:
+        """Ganho médio de log-loss contra o acaso por previsão (nats), com erro padrão.
+        > 0 = melhor que jogar moeda; o intervalo diz se a diferença é real ou ruído."""
+        s, s2, n = self.skill.get(m, [0.0, 0.0, 0])
+        n = float(n)
+        if n < 2:
+            return {"n": int(n), "mean": None, "se": None}
+        mean = s / n
+        var = max(0.0, s2 / n - mean * mean)
+        # previsões a cada tick com prazo de H se sobrepõem: só ~1 em H+1 é independente.
+        # O erro padrão é inflado por isso, senão o acaso pareceria "útil".
+        overlap = math.sqrt(self.horizon + (0 if self.bars_mode else 1))
+        return {"n": int(n), "mean": mean, "se": math.sqrt(var / n) * overlap}
+
+    def method_status(self, m: str) -> str:
+        k = self.method_skill(m)
+        if k["n"] < self.MIN_EVAL or k["mean"] is None:
+            return "avaliando"
+        lo, hi = k["mean"] - 2.58 * k["se"], k["mean"] + 2.58 * k["se"]  # 99%
+        return "util" if lo > 0 else ("prejudicial" if hi < 0 else "sem_efeito")
+
+    def redundancy(self) -> dict:
+        """Quanto os métodos repetem a mesma informação: número efetivo de métodos independentes
+        (razão de participação dos autovalores da correlação) e os pares mais parecidos."""
+        if len(self.signal_hist) < 100:
+            return {}
+        X = np.array(self.signal_hist, dtype=float)
+        keep = X.std(axis=0) > 1e-9
+        if keep.sum() < 2:
+            return {}
+        names = [m for m, k in zip(M.BASE_METHODS, keep) if k]
+        C = np.corrcoef(X[:, keep], rowvar=False)
+        ev = np.clip(np.linalg.eigvalsh(C), 0, None)
+        eff = float(ev.sum() ** 2 / max((ev ** 2).sum(), 1e-12))
+        pairs = []
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                pairs.append((abs(float(C[i, j])), names[i], names[j], float(C[i, j])))
+        pairs.sort(reverse=True)
+        return {"methods": len(names), "effective": round(eff, 1),
+                "top_pairs": [{"a": a, "b": b, "corr": round(c, 2)} for _, a, b, c in pairs[:6]]}
 
     # ---- resumo para a interface ----
     def digits(self, n: int = 1000) -> dict:
@@ -407,7 +598,8 @@ class Predictor:
         if live:
             pred = live
         methods = [{"id": m, "label": label, "group": M.METHODS[m][1], "p_up": (pred.get("probs") or {}).get(m),
-                    "weight": self.weights[m], **self.scores[m].view()} for m, label in METHODS.items()]
+                    "weight": self.weights[m], **self.scores[m].view(), "skill": self.method_skill(m),
+                    "status": self.method_status(m)} for m, label in METHODS.items()]
         p_up = pred.get("p_up")
         return {
             "symbol": self.symbol,
@@ -417,6 +609,12 @@ class Predictor:
             "horizon": self.horizon,
             "p_up": p_up,
             "p_cal": pred.get("p_cal"),
+            "p_tie": self.tie_rate,
+            "p_win_call": pred.get("p_win_call"),
+            "p_win_put": pred.get("p_win_put"),
+            "ensemble_skill": self.method_skill("conjunto"),
+            "ensemble_status": self.method_status("conjunto"),
+            "redundancy": self.redundancy(),
             "meta": pred.get("meta"),
             "meta_ready": self.meta_n >= 100,
             "direction": None if p_up is None else ("SOBE" if p_up >= 0.5 else "DESCE"),

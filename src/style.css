@@ -167,3 +167,6 @@ tbody tr:hover td{background:rgba(255,255,255,.02)}td.up{color:var(--up)}td.down
 .sm-num{width:64px!important;display:inline-block;margin:0 4px}.bt-curve{width:100%;height:90px;display:block}.bt-curve:empty{display:none}.bt-curve polyline{fill:none;stroke-width:1.6;vector-effect:non-scaling-stroke}.bt-curve polyline[data-dir=up]{stroke:var(--up)}.bt-curve polyline[data-dir=down]{stroke:var(--down)}.bt-curve .zero{stroke:var(--line);stroke-dasharray:4 4;vector-effect:non-scaling-stroke}
 #scanTable td{text-align:left}#scanTable td.r{text-align:right}
 #btRec td:first-child{text-align:left}
+.mstatus{font-style:normal;font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid var(--line);color:var(--muted);margin-left:6px;letter-spacing:.3px}.mstatus[data-s=util]{color:var(--up);border-color:var(--up)}.mstatus[data-s=prejudicial]{color:var(--down);border-color:var(--down)}
+.verdict{font-weight:600;margin:8px 0;padding:8px 12px;border-radius:8px;border:1px solid var(--line)}.verdict[data-v=demonstrada]{color:var(--up);border-color:var(--up);background:var(--up-bg)}.verdict[data-v=sem_vantagem]{color:var(--down);border-color:var(--down);background:var(--down-bg)}.verdict[data-v=inconclusivo]{color:var(--accent)}
+#ledCal td:first-child,#ledCal td:last-child{text-align:left}

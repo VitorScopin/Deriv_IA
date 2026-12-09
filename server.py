@@ -121,7 +121,8 @@ async def predict(symbol: str, request: Request, recent: int = 300, duration: in
         pred = engine.predictor(symbol)
     if pred is None:
         return {"symbol": symbol, "ready": False, "engine": engine.status()["state"], "trader": engine.trader.status()}
-    data = pred.snapshot(max(10, min(recent, 2000)))
+    with pred.lock:
+        data = pred.snapshot(max(10, min(recent, 2000)))
     data["engine"] = engine.status()["state"]
     data["trader"] = engine.trader.status()
     return data
@@ -266,6 +267,24 @@ async def _scan(combos, profile, payout):
 async def scan_status(request: Request):
     local_only(request)
     return SCAN
+
+
+@app.get("/api/ledger")
+async def ledger_report(request: Request, symbol: str | None = None, duration: int | None = None):
+    """Livro de sinais prospectivo: calibração e vantagem medidas só em sinais registrados antes do resultado."""
+    local_only(request)
+    keys = storage.signal_keys()
+    tests = max(1, len(keys))
+    if symbol is not None and duration is not None:
+        spec = f"m{duration}" if duration else f"t{settings.horizon}"
+        return {"symbol": symbol, "spec": spec, "tests": tests,
+                **await asyncio.to_thread(engine.ledger.report, symbol, spec, 0, tests)}
+    out = []
+    for sym, spec in keys:
+        rep = await asyncio.to_thread(engine.ledger.report, sym, spec, 0, tests)
+        out.append({"symbol": sym, "spec": spec, "n": rep["n"], "verdict": rep.get("verdict"),
+                    "verdict_text": rep.get("verdict_text"), "qualified": rep.get("qualified")})
+    return {"tests": tests, "keys": out}
 
 
 @app.post("/api/trader/stop")

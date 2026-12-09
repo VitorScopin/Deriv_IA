@@ -90,6 +90,31 @@ CREATE TABLE IF NOT EXISTS quotes (
     latency_ms INTEGER,
     spot REAL
 );
+CREATE TABLE IF NOT EXISTS signals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    symbol TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    direction TEXT NOT NULL,
+    p_win REAL NOT NULL,
+    breakeven REAL NOT NULL,
+    payout REAL NOT NULL,
+    payout_source TEXT,
+    source TEXT,
+    entry REAL,
+    entry_epoch INTEGER,
+    exit REAL,
+    exit_epoch INTEGER,
+    result TEXT,
+    created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS signals_key ON signals (symbol, spec, epoch);
+
+CREATE TABLE IF NOT EXISTS model_blobs (
+    key TEXT PRIMARY KEY,
+    blob BLOB NOT NULL,
+    updated INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS quotes_symbol ON quotes (symbol, duration, t);
 CREATE INDEX IF NOT EXISTS trades_sell_time ON trades (mode, account, sell_time);
 """
@@ -191,6 +216,50 @@ class Storage:
             r = self._db.execute("SELECT COALESCE(SUM(profit), 0) FROM trades WHERE mode = ? AND sell_time >= ?",
                                  (mode, int(since))).fetchone()
         return float(r[0] or 0)
+
+    # ---- livro de sinais prospectivo ----
+    def add_signal(self, symbol, spec, epoch, direction, p_win, breakeven, payout, payout_source, source) -> int:
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "INSERT INTO signals (symbol, spec, epoch, direction, p_win, breakeven, payout, payout_source, source, created) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (symbol, spec, epoch, direction, p_win, breakeven, payout, payout_source, source, int(time.time())))
+            return int(cur.lastrowid)
+
+    def settle_signal(self, sid, entry, entry_epoch, exit_q, exit_epoch, result) -> None:
+        with self._lock, self._db:
+            self._db.execute("UPDATE signals SET entry = ?, entry_epoch = ?, exit = ?, exit_epoch = ?, result = ? WHERE id = ?",
+                             (entry, entry_epoch, exit_q, exit_epoch, result, sid))
+
+    def signals(self, symbol=None, spec=None, since: int = 0, limit: int = 20000) -> list[dict]:
+        q, args = "SELECT * FROM signals WHERE epoch >= ?", [int(since)]
+        if symbol:
+            q += " AND symbol = ?"; args.append(symbol)
+        if spec:
+            q += " AND spec = ?"; args.append(spec)
+        q += " ORDER BY id DESC LIMIT ?"; args.append(limit)
+        with self._lock:
+            rows = self._db.execute(q, args).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+    def signal_keys(self) -> list[tuple[str, str]]:
+        with self._lock:
+            return [(r[0], r[1]) for r in self._db.execute("SELECT DISTINCT symbol, spec FROM signals").fetchall()]
+
+    def drop_unsettled_signals(self) -> None:
+        """Sinais que ficaram abertos quando o app fechou não podem ser conferidos com certeza: são descartados."""
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM signals WHERE result IS NULL")
+
+    # ---- modelos binários (árvores, HMM, detector de mudança) ----
+    def save_blob(self, key: str, blob: bytes) -> None:
+        with self._lock, self._db:
+            self._db.execute("INSERT OR REPLACE INTO model_blobs VALUES (?, ?, ?)", (key, blob, int(time.time())))
+
+    def load_blob(self, key: str) -> bytes | None:
+        with self._lock:
+            r = self._db.execute("SELECT blob FROM model_blobs WHERE key = ?", (key,)).fetchone()
+        return bytes(r[0]) if r else None
 
     def symbols(self) -> list[str]:
         with self._lock:

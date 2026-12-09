@@ -105,25 +105,33 @@ def test_engine_collects_and_syncs():
     assert not any("buy" in p for p in FakeWS.instances[0].sent)
 
 
-def test_engine_reevaluates_time_mode_with_forming_candle(monkeypatch):
+def test_time_mode_decides_only_at_candle_close_and_resolves_by_ticks(monkeypatch):
     import bot.engine as eng_mod
     from bot.predict import Predictor
 
     monkeypatch.setattr(eng_mod, "PEEK_SECONDS", 0.0)
     s = Storage(":memory:")
     e = Engine(Settings(symbols=["R_100"]), s)
-    key = ("R_100", 60, 5)
+    key = ("R_100", 60, 1)
     rng = __import__("random").Random(2)
     rows, price = [], 100.0
     for i in range(300):
         price *= 1 + rng.gauss(0, 0.001)
         rows.append((i * 60, price, (price, price * 1.001, price * 0.999)))
-    tp = Predictor("R_100", horizon=5, window=12, bars_mode=True)
+    tp = Predictor("R_100", horizon=1, window=12, bars_mode=True, contract_seconds=60)
     tp.warm_up(rows, 50)
     e.time_predictors[key] = tp
+    e.mark_watched(key)
     calls = []
-    e.trader._pred_key = key
     e.trader.on_prediction = lambda sym, p, k=None: calls.append((k, p["epoch"]))
-    for i in range(3):  # 3 ticks dentro da mesma vela em formação
-        e._on_message({"msg_type": "tick", "tick": {"symbol": "R_100", "epoch": 300 * 60 + i * 2, "quote": price}})
-    assert len(calls) >= 1 and all(k == key for k, _ in calls)
+    t0 = 300 * 60
+    for i in range(3):  # vela em formação: só a tela é atualizada, o robô não decide
+        e._on_message({"msg_type": "tick", "tick": {"symbol": "R_100", "epoch": t0 + i * 2, "quote": price}})
+    assert calls == [] and tp.live is not None
+    e._on_message({"msg_type": "tick", "tick": {"symbol": "R_100", "epoch": t0 + 60, "quote": price}})  # fecha a vela
+    assert calls and calls[-1][0] == key and len(tp.pending_ct) == 1
+    n0 = tp.scores["conjunto"].total
+    # entrada no tick seguinte; saída no tick do vencimento (entrada + 60 s)
+    for k, q in ((t0 + 62, price), (t0 + 100, price * 1.01), (t0 + 122, price * 1.02)):
+        e._on_message({"msg_type": "tick", "tick": {"symbol": "R_100", "epoch": k, "quote": q}})
+    assert len(tp.pending_ct) <= 1 and tp.scores["conjunto"].total == n0 + 1

@@ -14,6 +14,7 @@ from .candles import CandleBuilder
 from .config import CANDLE_GRANULARITIES, Settings
 from .deriv_ws import DerivWS
 from .predict import Predictor
+from .ledger import Ledger
 from .trader import Trader
 from .storage import Storage
 
@@ -49,6 +50,12 @@ class Engine:
         self.next_retry_at: float | None = None
         self._last_msg = 0.0  # última vez que chegou um tick (vigia de conexão muda)
         self.trader = Trader(self)
+        self.ledger = Ledger(storage)
+        storage.drop_unsettled_signals()
+        self._queues: dict[str, list] = {}
+        self._workers: dict[str, asyncio.Task] = {}
+        self.backlog: dict[str, int] = {}
+        self._blob_saved: dict[str, float] = {}
 
     # ---- controle ----
     @property
@@ -85,11 +92,15 @@ class Engine:
             rows, pred.resolved_log = pred.resolved_log, []
             self.storage.add_predictions(symbol, pred.horizon, rows)
             if pred.epochs:
-                self.storage.save_model(symbol, pred.state(), int(pred.epochs[-1]))
+                with pred.lock:
+                    self.storage.save_model(symbol, pred.state(), int(pred.epochs[-1]))
+                    self.storage.save_blob(symbol, pred.blobs())
         for key, pred in self.time_predictors.items():
             pred.resolved_log = []
             if pred.epochs:
-                self.storage.save_model(self._model_key(key), pred.state(), int(pred.epochs[-1]))
+                with pred.lock:
+                    self.storage.save_model(self._model_key(key), pred.state(), int(pred.epochs[-1]))
+                    self.storage.save_blob(self._model_key(key), pred.blobs())
 
     async def watch(self, symbol: str) -> None:
         """Passa a acompanhar (e prever) mais um ativo. Liga o motor em modo público se estiver parado."""
@@ -129,8 +140,9 @@ class Engine:
 
     async def _load_time_predictor(self, key: tuple[str, int, int]) -> Predictor:
         symbol, granularity, horizon = key
-        pred = Predictor(symbol, horizon=horizon, window=12, bars_mode=True)
+        pred = Predictor(symbol, horizon=horizon, window=12, bars_mode=True, contract_seconds=granularity * horizon)
         pred.load_state(self.storage.load_model(self._model_key(key)))
+        pred.load_blobs(self.storage.load_blob(self._model_key(key)))
         candles = self.storage.recent_candles(symbol, granularity, 5000)[:-1]  # a última ainda está aberta
         rows = [(c["epoch"], c["close"], (c["open"], c["high"], c["low"])) for c in candles]
         await asyncio.to_thread(pred.warm_up, rows, 1500)
@@ -162,6 +174,7 @@ class Engine:
             "last_error": self.last_error,
             "started_at": self.started_at,
             "reconnects": self.reconnects,
+            "backlog": dict(self.backlog),
             "offline_since": self.offline_since,
             "next_retry_at": self.next_retry_at,
             "trading": bool(getattr(self, "trader", None) and self.trader.active),
@@ -247,6 +260,7 @@ class Engine:
             except (TypeError, ValueError):
                 pass
             pred.load_state(self.storage.load_model(symbol))
+            pred.load_blobs(self.storage.load_blob(symbol))
             stored = [(r["epoch"], r["quote"]) for r in self.storage.recent_ticks(symbol, 5000)]
             await asyncio.to_thread(pred.warm_up, stored)
             self.predictors[symbol] = pred
@@ -254,8 +268,21 @@ class Engine:
             pred = self.predictors[symbol]
             last = pred.epochs[-1] if pred.epochs else 0
             gap = [(int(e), float(q)) for e, q in rows if int(e) > last]
+            if gap and len(gap) == len(rows):
+                self.ledger.discard(symbol)  # o buraco pode ser maior que o histórico baixado: sinais abertos sem conferência segura
+            for e, q in gap:  # sinais e contratos abertos são conferidos com os ticks reais perdidos
+                self.ledger.on_tick(symbol, e, q)
             if gap:
-                await asyncio.to_thread(lambda: [pred.on_tick(e, q) for e, q in gap])
+                def catch_up():
+                    with pred.lock:
+                        for e, q in gap:
+                            pred.on_tick(e, q, predict=False)
+                    for key, tp in list(self.time_predictors.items()):
+                        if key[0] == symbol:
+                            with tp.lock:
+                                for e, q in gap:
+                                    tp.on_contract_tick(e, q)
+                await asyncio.to_thread(catch_up)
         for g in CANDLE_GRANULARITIES:
             res = await ws.request({"ticks_history": symbol, "end": "latest", "count": count, "style": "candles", "granularity": g})
             candles = res.get("candles") or []
@@ -269,6 +296,8 @@ class Engine:
 
     # ---- mensagens ao vivo ----
     def _on_message(self, msg: dict[str, Any]) -> None:
+        """Chega um tick: grava, confere sinais e contratos, monta velas (tudo leve) e entrega o
+        processamento pesado da IA a uma fila por ativo, fora do laço da conexão."""
         if msg.get("msg_type") != "tick":
             return
         tick = msg.get("tick") or {}
@@ -279,45 +308,111 @@ class Engine:
         self._last_msg = time.time()
         self.ticks_saved += self.storage.add_ticks(symbol, [(epoch, quote)])
         self.last_tick[symbol] = {"epoch": epoch, "quote": quote}
-        pred = self.predictors.get(symbol)
-        if pred is not None and (not pred.epochs or epoch > pred.epochs[-1]):
-            p = pred.on_tick(epoch, quote)
-            if p is not None:
-                self.trader.on_prediction(symbol, p)
-            if len(pred.resolved_log) >= 25:
-                rows, pred.resolved_log = pred.resolved_log, []
-                self.storage.add_predictions(symbol, pred.horizon, rows)
-                self.storage.save_model(symbol, pred.state(), epoch)
+        self.ledger.on_tick(symbol, epoch, quote)
+        closed_bars = []
         for g in CANDLE_GRANULARITIES:
             b = self._builders.setdefault((symbol, g), CandleBuilder(g))
             closed, current = b.add(epoch, quote)
             rows = [closed] if closed else []
             if closed:
-                for key, tp in self.time_predictors.items():
-                    if key[0] == symbol and key[1] == g:
-                        p = tp.on_tick(closed.epoch, closed.close, ohlc=(closed.open, closed.high, closed.low))
-                        if p is not None:
-                            self.trader.on_prediction(symbol, p, key)
+                closed_bars.append((g, closed))
             rows.append(current)
             self.storage.upsert_candles(symbol, g, ((c.epoch, c.open, c.high, c.low, c.close) for c in rows))
+        item = (epoch, quote, closed_bars)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:  # sem laço (testes): processa na hora
+            self._deliver(symbol, self._process(symbol, [item]))
+            return
+        q = self._queues.setdefault(symbol, [])
+        q.append(item)
+        w = self._workers.get(symbol)
+        if w is None or w.done():
+            self._workers[symbol] = loop.create_task(self._worker(symbol))
+
+    async def _worker(self, symbol: str) -> None:
+        while self._queues.get(symbol):
+            batch, self._queues[symbol] = self._queues[symbol], []
+            self.backlog[symbol] = len(batch)
+            try:
+                out = await asyncio.to_thread(self._process, symbol, batch)
+            except Exception:  # noqa: BLE001
+                log.exception("Falha ao processar ticks de %s", symbol)
+                continue
+            self._deliver(symbol, out)
+
+    def _process(self, symbol: str, batch: list) -> list:
+        """Roda em outra thread. Aprende com todos os ticks do lote, mas só prevê no último
+        (se a IA atrasou, alcança sem prever cada tick velho). Devolve as previsões para entregar."""
+        out = []
+        pred = self.predictors.get(symbol)
+        last_i = len(batch) - 1
+        for i, (epoch, quote, closed_bars) in enumerate(batch):
+            if pred is not None and (not pred.epochs or epoch > pred.epochs[-1]):
+                with pred.lock:
+                    p = pred.on_tick(epoch, quote, predict=(i == last_i))
+                if p is not None:
+                    out.append((None, p, epoch))
+            for key, tp in list(self.time_predictors.items()):
+                if key[0] != symbol:
+                    continue
+                with tp.lock:
+                    tp.on_contract_tick(epoch, quote)
+                    for g, c in closed_bars:
+                        if key[1] == g:
+                            p = tp.on_tick(c.epoch, c.close, ohlc=(c.open, c.high, c.low), decision_epoch=epoch)
+                            if p is not None:
+                                out.append((key, p, epoch))
+        if pred is not None and len(pred.resolved_log) >= 25:
+            with pred.lock:
+                rows, pred.resolved_log = pred.resolved_log, []
+                state = pred.state()
+            self.storage.add_predictions(symbol, pred.horizon, rows)
+            self.storage.save_model(symbol, state, batch[-1][0])
+        if pred is not None and time.time() - self._blob_saved.get(symbol, 0) > 600:  # árvores/HMM a cada 10 min
+            self._blob_saved[symbol] = time.time()
+            with pred.lock:
+                blob = pred.blobs()
+            self.storage.save_blob(symbol, blob)
         self._peek_time_predictors(symbol)
+        return out
+
+    def _deliver(self, symbol: str, out: list) -> None:
+        for key, p, epoch in out:
+            spec = f"t{self.settings.horizon}" if key is None else f"m{key[1] * key[2] // 60}"
+            label = "ticks" if key is None else f"{key[1] * key[2] // 60} min"
+            pay, src = self.payout_for(symbol, label)
+            try:
+                self.ledger.record(symbol, spec, epoch, float(p.get("p_win_call") or 0), float(p.get("p_win_put") or 0),
+                                   pay, src)
+            except Exception:  # noqa: BLE001
+                log.exception("Falha ao registrar sinal")
+            self.trader.on_prediction(symbol, p, key)
+
+    def payout_for(self, symbol: str, label: str) -> tuple[float, str]:
+        q = self.storage.payout_ratio(symbol, label)
+        if q:
+            return q["median"], f"mediana de {q['n']} cotações reais"
+        return 0.95, "presumido (95%, sem cotações salvas)"
 
     def _peek_time_predictors(self, symbol: str) -> None:
-        """Na operação por tempo, reavalia com a vela em formação a cada poucos segundos."""
+        """Previsão provisória com a vela em formação, SÓ para mostrar na tela. O robô decide no
+        fechamento da vela, que é o mesmo estado em que a IA foi treinada e avaliada."""
         now = time.monotonic()
-        for key, tp in self.time_predictors.items():
+        for key, tp in list(self.time_predictors.items()):
             if key[0] != symbol or now - self._last_peek.get(key, 0) < PEEK_SECONDS:
                 continue
-            if self.trader._pred_key != key and now - self._watched.get(key, 0) > 10:
+            if now - self._watched.get(key, 0) > 10:
                 continue  # ninguém olhando este prazo agora
             b = self._builders.get((symbol, key[1]))
             if b is None or b.current is None:
                 continue
             self._last_peek[key] = now
             c = b.current
-            p = tp.peek(c.epoch, c.close, (c.open, c.high, c.low))
-            if p is not None:
-                self.trader.on_prediction(symbol, p, key)
+            with tp.lock:
+                tp.peek(c.epoch, c.close, (c.open, c.high, c.low))
 
     def mark_watched(self, key: tuple) -> None:
         self._watched[key] = time.monotonic()

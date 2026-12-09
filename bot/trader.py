@@ -40,6 +40,7 @@ class Profile:
     min_meta: float = 0.0  # chance mínima, pela meta-rotulagem, de o conjunto acertar (0 = não exige)
     skip_ood: bool = False  # não opera quando o mercado está fora do padrão do treino (índice de dissimilaridade)
     require_proof: bool = False  # só opera se o backtest com o histórico salvo comprovar vantagem
+    require_prospective: bool = False  # só opera com vantagem demonstrada no livro de sinais prospectivo
     drift_wait: int = 0  # previsões conferidas de espera depois que o detector acusa mudança de comportamento
 
 
@@ -47,14 +48,14 @@ PROFILES = {
     p.id: p
     for p in (
         Profile("conservador", "Conservador",
-                "Só entra nos 5% de sinais mais fortes, e só se a chance prevista e o acerto já comprovado da IA "
-                "superarem o ponto de empate do payout, a meta-rotulagem confirmar e o mercado estiver dentro do padrão. "
-                "Pode ficar muito tempo sem operar.",
-                0.95, True, 0.0, 300, 0.0, 5, 3, 20, 1.0, 0.55, True, True, 100),
-        Profile("moderado", "Moderado", "Entra nos 15% de sinais mais fortes da IA, quando a meta-rotulagem não desaconselha "
-                "e o mercado está dentro do padrão.",
-                0.85, False, 0.0, 150, 0.0, 10, 5, 8, 1.0, 0.5, True, True, 40),
-        Profile("agressivo", "Agressivo", "Entra nos 35% de sinais mais fortes e aumenta o valor (até 2x) nos mais fortes. Opera bastante, mais risco.",
+                "Só opera quando o livro de sinais prospectivo demonstra vantagem estatística neste ativo e prazo "
+                "(200+ sinais, p < 1%), e a chance de ganhar supera o empate do payout em 2 pontos. "
+                "Na maior parte do tempo vai dizer que não há oportunidade confiável.",
+                0.95, True, 0.02, 300, 0.0, 5, 3, 20, 1.0, 0.55, True, True, True, 100),
+        Profile("moderado", "Moderado", "Entra nos 15% de sinais mais fortes quando a chance de ganhar supera o empate do payout em 1 ponto "
+                "e o backtest com o histórico mostra vantagem.",
+                0.85, False, 0.01, 150, 0.0, 10, 5, 8, 1.0, 0.5, True, True, False, 40),
+        Profile("agressivo", "Agressivo", "Entra nos 35% de sinais mais fortes quando o modelo vê valor esperado positivo, sem exigir prova. Só para demo.",
                 0.65, False, 0.0, 50, 0.0, 20, 8, 3, 2.0),
     )
 }
@@ -95,6 +96,11 @@ class Session:
     recovery: RecoveryState = field(default_factory=RecoveryState)
 
 
+def _avg(vals: list) -> float | None:
+    v = [float(x) for x in vals if x is not None]
+    return sum(v) / len(v) if v else None
+
+
 class Trader:
     def __init__(self, engine: "Engine"):
         self.engine = engine
@@ -109,6 +115,7 @@ class Trader:
         self.signal: dict = {}
         self.enforce_proof = True
         self.proof: dict | None = None  # resultado da última prova de vantagem
+        self._prospective: tuple[float, tuple, dict] | None = None  # (quando, chave, relatório) do livro de sinais
         self._proof_task: asyncio.Task | None = None
         self._payout_ratio = 0.95  # lucro líquido por 1 apostado, da última cotação
         self.last_report: dict | None = None
@@ -249,6 +256,11 @@ class Trader:
                 "avg_confidence": (sum(x["p"] for x in h) / len(h)) if h else None,
                 "by_direction": by_dir,
                 "target_reached": s.profit >= cfg.target,
+                # efeito da recuperação separado da qualidade das previsões: mesmo resultado com valor fixo
+                "flat_profit": round(sum((x["profit"] / x["stake"]) * x.get("base_stake", cfg.stake) for x in h if x["stake"]), 2),
+                "recovery_effect": round(sum(profits) - sum((x["profit"] / x["stake"]) * x.get("base_stake", cfg.stake) for x in h if x["stake"]), 2),
+                "avg_p_win": _avg([x.get("p_win") for x in h]),
+                "avg_breakeven": _avg([x.get("breakeven") for x in h]),
                 "risk": metrics(profits, [x["stake"] for x in h],
                                 breakeven=(sum(x["stake"] / x["payout"] for x in h if x.get("payout")) / len(h)) if h and all(x.get("payout") for x in h) else None),
             },
@@ -380,6 +392,24 @@ class Trader:
             return None, f"Stop de perda atingido: só restam {max(0.0, remaining):.2f} até o limite"
         return min(stake, remaining), ""
 
+    def spec(self) -> str:
+        cfg = self.config
+        return f"m{cfg.duration}" if cfg.duration else f"t{getattr(self.engine.settings, 'horizon', 5)}"
+
+    def prospective(self) -> dict:
+        """Relatório do livro de sinais para o ativo e prazo atuais (guardado por 60 s)."""
+        key = (self.config.symbol, self.spec())
+        now = time.time()
+        if self._prospective and self._prospective[1] == key and now - self._prospective[0] < 60:
+            return self._prospective[2]
+        ledger = getattr(self.engine, "ledger", None)
+        if ledger is None:
+            return {"verdict": "sem_dados", "verdict_text": "sem livro de sinais"}
+        tests = max(1, len(self.engine.storage.signal_keys()))  # correção por olhar vários ativos/prazos
+        rep = ledger.report(key[0], key[1], tests=tests)
+        self._prospective = (now, key, rep)
+        return rep
+
     def on_connection(self, state: str, detail: str = "") -> None:
         """Avisado pelo motor quando a conexão cai ou volta. O robô não para: espera e retoma sozinho."""
         if not self.active and not self.session.open_contract:
@@ -439,6 +469,25 @@ class Trader:
         if strength <= 0 or strength < need:
             sig["reason"] = f"Sinal {p:.1%} ainda fraco: precisa de {0.5 + need:.1%} ou mais"
             return None
+        # o próprio modelo precisa ver valor esperado positivo: chance de GANHAR (já descontado o empate)
+        # acima do empate do payout + folga do perfil. Sem isso não há aposta, em nenhum perfil.
+        pw = pred.get("p_win_call" if direction == "CALL" else "p_win_put")
+        if pw is not None:
+            be = 1.0 / (1.0 + self._payout_ratio)
+            sig["p_win"], sig["breakeven"] = round(float(pw), 4), round(be, 4)
+            if float(pw) < be + prof.edge:
+                sig["reason"] = (f"Sem oportunidade: chance de ganhar {float(pw):.1%} (com empate {float(pred.get('p_tie') or 0):.1%}) "
+                                 f"abaixo do empate do payout {be + prof.edge:.1%}")
+                return None
+        if (prof.require_prospective or self.config.mode == "real") and self.enforce_proof:
+            rep = self.prospective()
+            if rep.get("verdict") != "demonstrada":
+                q = rep.get("qualified") or {}
+                sig["reason"] = (f"Livro de sinais: {rep.get('verdict_text', 'sem dados')} "
+                                 f"({q.get('n', 0)} sinais acima do empate"
+                                 + (f", acerto {q['win_rate']:.1%} vs empate {q['breakeven']:.1%}" if q.get("win_rate") is not None and q.get("breakeven") else "")
+                                 + ")")
+                return None
         needs_proof = prof.require_proof or self.config.mode == "real"  # no real, todo perfil precisa de prova
         if needs_proof and self.enforce_proof and not (self.proof or {}).get("ok"):
             pf = self.proof
@@ -553,6 +602,9 @@ class Trader:
             self.session.trades += 1
             tick = eng.last_tick.get(cfg.symbol) or {}
             entry = {"contract_id": cid, "direction": direction, "stake": ask, "payout": payout, "p": round(p, 4),
+                     "p_win": self.signal.get("p_win"), "breakeven": round(breakeven, 4),
+                     "base_stake": cfg.stake, "recovery_level": session.recovery.level if cfg.recovery != "nenhuma" else 0,
+                     "reason": self.signal.get("reason"),
                      "buy_time": int(b.get("purchase_time") or b.get("start_time") or time.time()),
                      "entry_epoch": tick.get("epoch"), "entry_spot": tick.get("quote"),
                      "duration": self.duration_label(), "exit_epoch": None, "exit_spot": None, "profit": None}
