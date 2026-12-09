@@ -97,6 +97,10 @@ No painel do robô, campo **Recuperação** (com 1 a 3 níveis):
 
 Todas passam pelo gerente de risco: o valor nunca passa do que falta até o stop da sessão nem do limite diário, e no modo real o teto por ordem considera o maior valor possível. O backtest repete as mesmas operações com cada técnica para comparar resultado, maior queda e maior valor. Recuperação não cria vantagem: sem vantagem da IA, ela só troca muitas perdas pequenas por poucas grandes.
 
+### Reconexão automática
+
+Se a conexão com a Deriv cair (internet, servidor, ou conexão "muda" sem ticks por 45 s), o motor reconecta sozinho, para sempre, esperando 2 s, 4 s, 8 s... até 60 s entre tentativas. Só desiste se o App ID ou o token forem recusados. Enquanto estiver fora do ar, o robô não abre operações e não para: retoma sozinho quando voltar. Os ticks perdidos são baixados e passados para a IA. Contratos abertos continuam sendo acompanhados; se a conexão cair no meio de uma compra, o robô confere a carteira depois de reconectar.
+
 Aviso honesto: índices sintéticos da Deriv são gerados aleatoriamente, e estudos como o [dukepsk-lab/OPX](https://github.com/dukepsk-lab/OPX) concluem que IA não vence opções binárias de 1 minuto. Esses recursos servem para o robô **evitar** entradas ruins, não para garantir lucro. Use a conta demo.
 
 ## Motor do robô (etapa 1)

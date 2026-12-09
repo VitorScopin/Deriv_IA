@@ -44,6 +44,10 @@ class Engine:
         self._loading: dict[tuple[str, int, int], asyncio.Future] = {}
         self._last_peek: dict[tuple, float] = {}
         self._watched: dict[tuple, float] = {}  # prazos que a interface está mostrando
+        self.reconnects = 0  # quantas vezes a conexão foi refeita sozinha
+        self.offline_since: float | None = None  # desde quando está sem conexão
+        self.next_retry_at: float | None = None
+        self._last_msg = 0.0  # última vez que chegou um tick (vigia de conexão muda)
         self.trader = Trader(self)
 
     # ---- controle ----
@@ -157,28 +161,46 @@ class Engine:
             "trades_synced": self.trades_synced,
             "last_error": self.last_error,
             "started_at": self.started_at,
+            "reconnects": self.reconnects,
+            "offline_since": self.offline_since,
+            "next_retry_at": self.next_retry_at,
             "trading": bool(getattr(self, "trader", None) and self.trader.active),
         }
 
     # ---- laço principal com reconexão ----
+    STALE_SECONDS = 45.0  # sem nenhum tick por este tempo = conexão muda: reconecta
+
     async def _run_forever(self) -> None:
+        """Reconecta sozinho, para sempre, com espera crescente (2 s, 4 s, 8 s... até 60 s).
+        Só desiste quando o token ou a conta estão errados (não adianta insistir)."""
         delay = 2.0
         while True:
+            had_session = False
             try:
                 await self._session()
-                delay = 2.0
             except asyncio.CancelledError:
                 raise
             except AuthError as e:
-                self.state, self.last_error = "erro", str(e)
+                self.last_error = str(e)
                 log.error("Autenticação: %s", e)
-                if e.status in (400, 403, 503):
-                    return  # configuração errada: não adianta insistir
-            except Exception as e:  # queda de rede, erro da API etc.
+                if e.status in (400, 401, 403, 404, 503):
+                    self.state = "erro"
+                    self.trader.on_connection("erro", str(e))
+                    return  # token ou conta inválidos: precisa de você nas Configurações
+                delay = max(delay, 10.0)  # Deriv ou internet fora do ar: tenta de novo com calma
+            except Exception as e:  # queda de rede, erro da API, conexão muda etc.
                 self.last_error = f"{type(e).__name__}: {e}"
                 log.warning("Sessão caiu: %s", self.last_error)
+            had_session = self.state == "coletando"
+            if had_session:
+                delay = 2.0
+            if self.offline_since is None:
+                self.offline_since = time.time()
             self.state = "reconectando"
+            self.next_retry_at = time.time() + delay
+            self.trader.on_connection("reconectando", self.last_error)
             await asyncio.sleep(delay)
+            self.reconnects += 1
             delay = min(delay * 2, 60.0)
 
     async def _session(self) -> None:
@@ -192,11 +214,20 @@ class Engine:
                 await self._backfill(ws, symbol)
                 await ws.request({"ticks": symbol, "subscribe": 1})
             self.state = "coletando"
+            self._last_msg = time.time()
+            if self.offline_since is not None:
+                self.trader.on_connection("coletando", f"{time.time() - self.offline_since:.0f} s fora do ar")
+            self.offline_since = self.next_retry_at = None
+            check = min(self.settings.sync_interval, 15)
+            last_sync = 0.0
             while not ws.closed.is_set():
-                if self.mode != "public":
+                if self.mode != "public" and time.time() - last_sync >= self.settings.sync_interval:
+                    last_sync = time.time()
                     await self.sync_trades(ws)
+                if time.time() - self._last_msg > self.STALE_SECONDS:
+                    raise ConnectionError(f"Nenhum tick há {time.time() - self._last_msg:.0f} s")
                 try:
-                    await asyncio.wait_for(ws.closed.wait(), self.settings.sync_interval)
+                    await asyncio.wait_for(ws.closed.wait(), check)
                 except asyncio.TimeoutError:
                     pass
             raise ConnectionError("Conexão com a Deriv encerrada")
@@ -219,6 +250,12 @@ class Engine:
             stored = [(r["epoch"], r["quote"]) for r in self.storage.recent_ticks(symbol, 5000)]
             await asyncio.to_thread(pred.warm_up, stored)
             self.predictors[symbol] = pred
+        else:  # reconexão: passa para a IA os ticks perdidos enquanto estava fora do ar
+            pred = self.predictors[symbol]
+            last = pred.epochs[-1] if pred.epochs else 0
+            gap = [(int(e), float(q)) for e, q in rows if int(e) > last]
+            if gap:
+                await asyncio.to_thread(lambda: [pred.on_tick(e, q) for e, q in gap])
         for g in CANDLE_GRANULARITIES:
             res = await ws.request({"ticks_history": symbol, "end": "latest", "count": count, "style": "candles", "granularity": g})
             candles = res.get("candles") or []
@@ -239,6 +276,7 @@ class Engine:
         if symbol is None or epoch is None or quote is None:
             return
         epoch, quote = int(epoch), float(quote)
+        self._last_msg = time.time()
         self.ticks_saved += self.storage.add_ticks(symbol, [(epoch, quote)])
         self.last_tick[symbol] = {"epoch": epoch, "quote": quote}
         pred = self.predictors.get(symbol)

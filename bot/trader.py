@@ -202,6 +202,11 @@ class Trader:
             "profiles": [asdict(p) for p in PROFILES.values()],
             "currency": self._currency,
             "proof": self.proof,
+            "connection": {"state": getattr(self.engine, "state", None),
+                           "reconnects": getattr(self.engine, "reconnects", 0),
+                           "offline_since": getattr(self.engine, "offline_since", None),
+                           "next_retry_at": getattr(self.engine, "next_retry_at", None),
+                           "error": getattr(self.engine, "last_error", "")},
             "history": s.history[-200:],
             "durations": list(DURATIONS),
             "report_id": (self.last_report or {}).get("id"),
@@ -375,6 +380,18 @@ class Trader:
             return None, f"Stop de perda atingido: só restam {max(0.0, remaining):.2f} até o limite"
         return min(stake, remaining), ""
 
+    def on_connection(self, state: str, detail: str = "") -> None:
+        """Avisado pelo motor quando a conexão cai ou volta. O robô não para: espera e retoma sozinho."""
+        if not self.active and not self.session.open_contract:
+            return
+        if state == "reconectando":
+            self._note_once(f"Conexão com a Deriv caiu ({detail}). Reconectando sozinho; nenhuma entrada nova até voltar.")
+            self.signal = {**self.signal, "reason": "Sem conexão com a Deriv: reconectando sozinho"}
+        elif state == "coletando":
+            self._note(f"Conexão restabelecida ({detail}). Retomando.")
+        elif state == "erro":
+            self._note(f"Não dá para reconectar: {detail}. Confira o token nas Configurações.")
+
     def _predictor(self):
         if self._pred_key:
             return self.engine.time_predictors.get(self._pred_key)
@@ -470,12 +487,19 @@ class Trader:
             stake, why = self._risk_check(stake)
             if stake is None:
                 return await self.stop(why, "stop")
+            if eng.state != "coletando":
+                self.signal["reason"] = "Sem conexão com a Deriv: reconectando sozinho"
+                return
             t0 = time.monotonic()
-            proposal = await eng.request({
+            try:
+                proposal = await self._request_proposal({
                 "proposal": 1, "amount": stake, "basis": "stake", "contract_type": direction,
                 "currency": self._currency, "duration": cfg.duration or predictor.horizon, "duration_unit": "m" if cfg.duration else "t",
                 "underlying_symbol": cfg.symbol,
             })
+            except ConnectionError:
+                self.signal["reason"] = "A conexão caiu ao pedir cotação: reconectando sozinho"
+                return
             pr = proposal.get("proposal") or {}
             ask, payout = float(pr.get("ask_price", 0)), float(pr.get("payout", 0))
             if ask <= 0 or payout <= 0:
@@ -507,8 +531,20 @@ class Trader:
             if cfg.mode == "real" and ask > eng.settings.real_max_order:
                 return await self.stop("Valor acima do teto por ordem", "erro")
             self.session.state = "aguardando"
+            buy_t = time.time()
             try:
                 bought = await eng.request({"buy": pr["id"], "price": ask})
+            except ConnectionError as e:
+                # a conexão caiu no meio da compra: não sabemos se comprou. Espera reconectar e confere.
+                session.state = "aguardando"
+                found = await self._find_after_reconnect(cfg.symbol, buy_t)
+                if found is None:
+                    return await self.stop(f"Compra não confirmada ({e}) e não consegui conferir depois. Confira a carteira.", "erro")
+                if not found:
+                    self._note("A conexão caiu durante a compra; conferido depois de reconectar: nada foi comprado.")
+                    session.state = "operando" if session is self.session and self.active else session.state
+                    return
+                bought = {"buy": found}
             except Exception as e:  # noqa: BLE001
                 return await self.stop(f"Compra não confirmada ({e}). Confira a carteira antes de reiniciar.", "erro")
             b = bought.get("buy") or {}
@@ -535,21 +571,60 @@ class Trader:
         finally:
             self._busy = False
 
+    async def _request_proposal(self, payload: dict) -> dict:
+        return await self.engine.request(payload)
+
+    async def _wait_online(self, max_seconds: float = 1800) -> bool:
+        t = 0.0
+        while self.engine.state != "coletando":
+            if self.engine.state == "erro" or t >= max_seconds:
+                return False
+            await asyncio.sleep(1)
+            t += 1
+        return True
+
+    async def _find_after_reconnect(self, symbol: str, since: float) -> dict | None | bool:
+        """Depois de reconectar, procura na carteira um contrato comprado a partir de `since`.
+        Devolve os dados de compra, False se não houver, ou None se não deu para conferir."""
+        if not await self._wait_online():
+            return None
+        try:
+            pf = (await self.engine.request({"portfolio": 1})).get("portfolio") or {}
+        except Exception:  # noqa: BLE001
+            return None
+        for c in pf.get("contracts") or []:
+            sym = c.get("underlying_symbol") or c.get("symbol") or c.get("underlying")
+            if (sym in (None, symbol)) and float(c.get("purchase_time") or 0) >= since - 5:
+                return {"contract_id": c.get("contract_id"), "purchase_time": c.get("purchase_time"),
+                        "buy_price": c.get("buy_price")}
+        return False
+
     async def _settle(self, cid: Any, direction: str, p: float, entry: dict, session: Session | None = None) -> None:
         eng, cfg = self.engine, self.config
         session = session or self.session
         poc: dict = {}
         limit = cfg.duration * 60 + 180 if cfg.duration else 180
-        for _ in range(limit):
+        offline = 0
+        for _ in range(limit + 1800):  # até 30 min a mais se a conexão cair: o contrato termina na Deriv mesmo assim
+            if limit <= 0:
+                break
             await asyncio.sleep(1)
+            if eng.state != "coletando":
+                offline += 1
+                if eng.state == "erro" or offline > 1800:
+                    break
+                continue  # fora do ar não gasta o prazo de espera
+            limit -= 1
             try:
                 poc = (await eng.request({"proposal_open_contract": 1, "contract_id": cid})).get("proposal_open_contract") or {}
             except Exception:  # noqa: BLE001
                 continue
             if poc.get("is_sold") or poc.get("status") in ("won", "lost", "sold"):
                 break
-        else:
-            return await self.stop(f"Contrato #{cid} sem resultado. Confira a carteira.", "erro")
+        if not (poc.get("is_sold") or poc.get("status") in ("won", "lost", "sold")):
+            # o contrato continua salvo como pendente e é conferido na próxima vez que o robô iniciar
+            session.open_contract = None
+            return await self.stop(f"Contrato #{cid} sem resultado (conexão instável). Ele será conferido ao reiniciar.", "erro")
         profit = float(poc.get("profit", 0) or 0)
         s = session  # sempre a sessão que comprou, mesmo que outra já tenha começado
         s.profit = round(s.profit + profit, 2)
