@@ -47,8 +47,8 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
     rnd_wins = 0
     signals = 0
     skipped: dict[str, int] = {}
-    calib: list[tuple[float, bool]] = []  # (chance calibrada na direção prevista, acertou?)
-    pending_cal: list[tuple[int, float, float]] = []
+    calib: list[tuple[float, bool]] = []  # (chance de GANHAR na direção escolhida, ganhou?) pelas regras do contrato
+    pending_cal: list[dict] = []  # sinais esperando entrada/saída, como no livro de sinais
     exit_after = horizon if not bars_mode else horizon - 1
 
     def settle(t: dict, price: float, epoch: int) -> None:
@@ -76,15 +76,19 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
         if open_trade and pred.count - open_trade["index"] >= exit_after:
             settle(open_trade, price, epoch)
             open_trade = None
-        while pending_cal and pred.count - pending_cal[0][0] >= horizon:
-            _, p0, pc = pending_cal.pop(0)
-            if price != p0:
-                calib.append((max(pc, 1 - pc), (price > p0) == (pc >= 0.5)))
-            else:
-                calib.append((max(pc, 1 - pc), False))
+        for c in pending_cal:  # mesma regra do contrato: entra no tick/vela seguinte, empate perde
+            if c["entry"] is None and pred.count > c["index"]:
+                c["entry"], c["at"] = (float(ohlc[0]) if (bars_mode and ohlc) else price), pred.count
+        while pending_cal and pending_cal[0]["entry"] is not None and pred.count - pending_cal[0]["at"] >= exit_after:
+            c = pending_cal.pop(0)
+            won = price > c["entry"] if c["dir"] == "CALL" else price < c["entry"]
+            calib.append((c["p"], won))
         if p is None or i < warm:
             continue
-        pending_cal.append((pred.count, price, float(p.get("p_cal") or p["p_up"])))
+        if not p.get("abstain") and p.get("p_win_call") is not None:
+            pc, pp = float(p["p_win_call"]), float(p["p_win_put"])
+            pending_cal.append({"index": pred.count, "dir": "CALL" if pc >= pp else "PUT", "p": max(pc, pp),
+                                "entry": None, "at": None})
         choice = trader.decide(p, pred.scores)
         trader._strengths.append(abs(p["p_up"] - 0.5))
         if choice is None:
@@ -135,7 +139,7 @@ def _calibration(pairs: list[tuple[float, bool]]) -> dict:
     """As chances calibradas batem com a realidade? Agrupa por faixa e compara previsto x ocorrido."""
     if not pairs:
         return {"n": 0}
-    edges = (0.5, 0.52, 0.55, 0.6, 1.01)
+    edges = (0.0, 0.48, 0.5, 0.52, 0.55, 0.6, 1.01)
     bins = []
     for lo, hi in zip(edges, edges[1:]):
         sel = [(p, h) for p, h in pairs if lo <= p < hi]

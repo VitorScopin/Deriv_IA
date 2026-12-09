@@ -45,7 +45,7 @@ def run(kind: str, n: int, seed: int, phi: float, horizon: int = 5, warm: int = 
     for i, (ep, q) in enumerate(rows):
         led.on_tick("SIM", ep, q)
         p = pred.on_tick(ep, q)
-        if p is not None and i >= warm:
+        if p is not None and i >= warm and not p.get("abstain"):  # igual ao vivo: abstenção não é sinal
             led.record("SIM", f"t{horizon}", ep, p["p_win_call"], p["p_win_put"], payout, "fixo 95%")
     rep = evaluate(st.signals("SIM"))
     q = rep.get("qualified") or {}

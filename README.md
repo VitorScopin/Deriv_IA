@@ -137,6 +137,27 @@ Leitura: o sistema não inventou vantagem em nenhum mercado aleatório e encontr
 
 Aviso honesto: índices sintéticos da Deriv são gerados aleatoriamente, e estudos como o [dukepsk-lab/OPX](https://github.com/dukepsk-lab/OPX) concluem que IA não vence opções binárias de 1 minuto. Esses recursos servem para o robô **evitar** entradas ruins, não para garantir lucro. Use a conta demo.
 
+## Auditoria 2 (09/12/2026): defeitos encontrados e corrigidos
+
+Cada item tem um teste que reproduz o defeito em `tests/test_audit2.py`.
+
+| Defeito | Efeito | Correção |
+|---|---|---|
+| Todos os métodos "prejudiciais": média de lista vazia virava 0 | previsão falsa de DESCE com 99% | a IA se abstém (50%), o robô e o livro ignoram; o conjunto "sombra" segue sendo conferido para se recuperar |
+| Previsão entregue depois que o mercado já andou (fila em outra thread) | compra com sinal velho; livro com entrada atrasada | por ticks só vale a previsão do tick mais recente; por tempo, até 5 s; atrasadas são descartadas no robô e no livro |
+| Direção pela chance bruta, valor esperado pela calibrada | robô podia comprar CALL com chance de ganhar menor que a de PUT | direção = maior chance de GANHAR (calibrada, com empate), igual no robô, livro e backtest |
+| Decisão com a última cotação; livro com a mediana | IA, robô e livro com empates do payout diferentes | todos usam a mediana das cotações reais; a cotação do momento é conferida de novo antes de comprar, em todos os perfis |
+| Calibração do backtest pelo preço do sinal | calibração otimista, fora das regras do contrato | entrada no tick seguinte, saída no N-ésimo, empate perde, com a chance de ganhar |
+| Ticks repetidos ou fora de ordem após reconexão | tick contado duas vezes na saída por ticks | descartados no motor, no previsor e no livro; velas fechadas durante a queda entram nos previsores por tempo |
+| Contrato pendente de outra conta | robô travado em "não consegui conferir" | ignorado nesta conta; contrato ainda aberto é aguardado em vez de exigir reinício; entradas só depois da conferência |
+| Compra interrompida pela queda | podia "achar" contrato manual de outro ativo | confere ativo, direção, valor e se já não é da sessão |
+| Motor em erro definitivo (token) | robô ficava "operando" sem nunca operar | o robô para com o motivo |
+| Navegar por ativos | cada ativo aberto ficava rodando a IA para sempre | no máximo 4 ativos acompanhados (o do robô nunca sai); o aprendizado é salvo |
+| Previsores por tempo só salvos ao parar | queda do app perdia o aprendizado | salvos a cada 10 min; leitura do estado sob o cadeado da thread |
+| SQLite com fsync a cada tick | lentidão no Windows | `synchronous=NORMAL` com WAL |
+
+Ausência de vantagem não é defeito: quando a chance de ganhar fica abaixo do empate do payout, o robô não entra, e isso é o comportamento correto.
+
 ## Motor do robô (etapa 1)
 
 O motor roda no servidor Python, não no navegador. Ele **só observa, prevê e registra**: não envia nenhuma ordem.

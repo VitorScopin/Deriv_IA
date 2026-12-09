@@ -53,6 +53,8 @@ class Engine:
         self._tick_time: dict[str, float] = {}  # último tick de cada ativo (relógio local)
         self.live: set[str] = set()  # ativos com assinatura de ticks ativa nesta conexão
         self.symbol_issues: dict[str, str] = {}  # ativo -> motivo (ex.: mercado fechado)
+        self._subs: dict[str, str] = {}  # id da assinatura de ticks de cada ativo
+        self.dup_ticks = 0  # ticks repetidos ou fora de ordem descartados
         self._sub_failed: set[str] = set()  # assinatura recusada pela Deriv: tentar de novo
         self._limits: dict[str, tuple[float, dict]] = {}  # cache de contracts_for
         self.trader = Trader(self)
@@ -94,19 +96,28 @@ class Engine:
         self.state = "parado"
 
     def save_models(self) -> None:
-        for symbol, pred in self.predictors.items():
-            rows, pred.resolved_log = pred.resolved_log, []
+        for symbol, pred in list(self.predictors.items()):
+            with pred.lock:  # o processamento roda em outra thread: tudo lido de uma vez, sob o cadeado
+                rows, pred.resolved_log = pred.resolved_log, []
+                snap = (pred.state(), int(pred.epochs[-1]), pred.blobs()) if pred.epochs else None
             self.storage.add_predictions(symbol, pred.horizon, rows)
-            if pred.epochs:
-                with pred.lock:
-                    self.storage.save_model(symbol, pred.state(), int(pred.epochs[-1]))
-                    self.storage.save_blob(symbol, pred.blobs())
-        for key, pred in self.time_predictors.items():
+            if snap:
+                self.storage.save_model(symbol, snap[0], snap[1])
+                self.storage.save_blob(symbol, snap[2])
+        for key in list(self.time_predictors):
+            self._save_time_predictor(key)
+
+    def _save_time_predictor(self, key: tuple) -> None:
+        pred = self.time_predictors.get(key)
+        if pred is None:
+            return
+        with pred.lock:
             pred.resolved_log = []
-            if pred.epochs:
-                with pred.lock:
-                    self.storage.save_model(self._model_key(key), pred.state(), int(pred.epochs[-1]))
-                    self.storage.save_blob(self._model_key(key), pred.blobs())
+            if not pred.epochs:
+                return
+            state, epoch, blob = pred.state(), int(pred.epochs[-1]), pred.blobs()
+        self.storage.save_model(self._model_key(key), state, epoch)
+        self.storage.save_blob(self._model_key(key), blob)
 
     async def watch(self, symbol: str) -> None:
         """Passa a acompanhar (e prever) mais um ativo. Liga o motor em modo público se estiver parado."""
@@ -117,11 +128,47 @@ class Engine:
             self.start(self.mode if self.mode in ("public", "demo") else "public", [*self.symbols, symbol] if symbol not in self.symbols else None)
             return
         if symbol in self.symbols:
+            self.symbols.remove(symbol)  # vai para o fim: é o mais recente
+            self.symbols.append(symbol)
             return
         self.symbols.append(symbol)
         ws = self._ws
+        await self._trim_symbols(ws)
         if ws and self.state == "coletando" and not ws.closed.is_set():
             await self._add_symbol(ws, symbol)
+
+    MAX_SYMBOLS = 4  # cada ativo acompanhado roda a IA a cada tick: navegar pela lista não pode acumular sem fim
+
+    async def _trim_symbols(self, ws: DerivWS | None) -> None:
+        keep = self.trader.config.symbol if (self.trader.active or self.trader.session.open_contract) else None
+        while len(self.symbols) > self.MAX_SYMBOLS:
+            old = next((x for x in self.symbols if x != keep), None)
+            if old is None:
+                return
+            self.symbols.remove(old)
+            self.live.discard(old)
+            self._sub_failed.discard(old)
+            self.symbol_issues.pop(old, None)
+            sub = self._subs.pop(old, None)
+            if sub and ws and not ws.closed.is_set():
+                try:
+                    await ws.request({"forget": sub})
+                except Exception:  # noqa: BLE001
+                    pass
+            self.ledger.discard(old)
+            pred = self.predictors.get(old)
+            if pred is not None:  # guarda o que aprendeu; volta de onde parou se for aberto de novo
+                with pred.lock:
+                    rows, pred.resolved_log = pred.resolved_log, []
+                    snap = (pred.state(), int(pred.epochs[-1]), pred.blobs()) if pred.epochs else None
+                self.storage.add_predictions(old, pred.horizon, rows)
+                if snap:
+                    self.storage.save_model(old, snap[0], snap[1])
+                    self.storage.save_blob(old, snap[2])
+                del self.predictors[old]
+            for key in [k for k in list(self.time_predictors) if k[0] == old]:
+                self._save_time_predictor(key)
+                del self.time_predictors[key]
 
     async def _handle_silent(self, ws: DerivWS, silent: list[str]) -> None:
         """Ativos sem ticks há mais de STALE_SECONDS. Sintéticos cotam 24 h: silêncio = assinatura
@@ -145,7 +192,10 @@ class Engine:
         except DerivError as e:
             log.warning("Histórico de %s indisponível: %s", symbol, e)
         try:
-            await ws.request({"ticks": symbol, "subscribe": 1})
+            res = await ws.request({"ticks": symbol, "subscribe": 1})
+            sub = (res.get("subscription") or {}).get("id")
+            if sub:
+                self._subs[symbol] = sub
         except DerivError as e:
             if e.code != "AlreadySubscribed":
                 self.symbol_issues[symbol] = market_message(e)
@@ -237,6 +287,7 @@ class Engine:
             "next_retry_at": self.next_retry_at,
             "trading": bool(getattr(self, "trader", None) and self.trader.active),
             "live": sorted(self.live),
+            "dup_ticks": self.dup_ticks,
             "symbol_issues": dict(self.symbol_issues),
         }
 
@@ -322,7 +373,12 @@ class Engine:
         h = hist.get("history") or {}
         rows = list(zip(h.get("times") or [], h.get("prices") or []))
         self.ticks_saved += self.storage.add_ticks(symbol, rows)
-        if symbol not in self.predictors:  # prepara o previsor com o histórico guardado + o recém-baixado
+        first_time = symbol not in self.predictors
+        if rows and first_time:  # o primeiro tick ao vivo pode repetir o último do histórico
+            le = (self.last_tick.get(symbol) or {}).get("epoch")
+            if le is None or int(rows[-1][0]) > int(le):
+                self.last_tick[symbol] = {"epoch": int(rows[-1][0]), "quote": float(rows[-1][1])}
+        if first_time:  # prepara o previsor com o histórico guardado + o recém-baixado
             pred = Predictor(symbol, horizon=self.settings.horizon)
             try:
                 pred.pip_size = int(hist.get("pip_size") or 2)
@@ -341,6 +397,8 @@ class Engine:
                 self.ledger.discard(symbol)  # o buraco pode ser maior que o histórico baixado: sinais abertos sem conferência segura
             for e, q in gap:  # sinais e contratos abertos são conferidos com os ticks reais perdidos
                 self.ledger.on_tick(symbol, e, q)
+            if gap:  # o fluxo ao vivo continua daqui: nada é contado duas vezes
+                self.last_tick[symbol] = {"epoch": gap[-1][0], "quote": gap[-1][1]}
             if gap:
                 def catch_up():
                     with pred.lock:
@@ -356,6 +414,14 @@ class Engine:
             res = await ws.request({"ticks_history": symbol, "end": "latest", "count": count, "style": "candles", "granularity": g})
             candles = res.get("candles") or []
             self.storage.upsert_candles(symbol, g, ((c["epoch"], c["open"], c["high"], c["low"], c["close"]) for c in candles))
+            for key, tp in list(self.time_predictors.items()):  # velas fechadas durante a queda
+                if key[0] == symbol and key[1] == g and candles:
+                    with tp.lock:
+                        last_e = tp.epochs[-1] if tp.epochs else 0
+                        for c in candles[:-1]:
+                            if int(c["epoch"]) > last_e:
+                                tp.on_tick(int(c["epoch"]), float(c["close"]),
+                                           ohlc=(float(c["open"]), float(c["high"]), float(c["low"])), predict=False)
             if candles:  # continua a última vela (ainda aberta) a partir dos ticks ao vivo
                 last = candles[-1]
                 b = CandleBuilder(g)
@@ -371,10 +437,14 @@ class Engine:
             return
         tick = msg.get("tick") or {}
         symbol, epoch, quote = tick.get("symbol"), tick.get("epoch"), tick.get("quote")
-        if symbol is None or epoch is None or quote is None:
+        if symbol is None or epoch is None or quote is None or symbol not in self.symbols:
             return
         epoch, quote = int(epoch), float(quote)
         self._last_msg = self._tick_time[symbol] = time.time()
+        last = self.last_tick.get(symbol)
+        if last is not None and epoch <= int(last["epoch"]):
+            self.dup_ticks += 1  # repetido (reassinatura/reconexão) ou fora de ordem: ignora em tudo
+            return
         if symbol not in self.live and symbol in self.symbols:
             self.live.add(symbol)
             self.symbol_issues.pop(symbol, None)
@@ -448,6 +518,8 @@ class Engine:
             with pred.lock:
                 blob = pred.blobs()
             self.storage.save_blob(symbol, blob)
+            for key in [k for k in list(self.time_predictors) if k[0] == symbol]:  # previsores por tempo também
+                self._save_time_predictor(key)
         self._peek_time_predictors(symbol)
         return out
 
@@ -456,12 +528,18 @@ class Engine:
             spec = f"t{self.settings.horizon}" if key is None else f"m{key[1] * key[2] // 60}"
             label = "ticks" if key is None else f"{key[1] * key[2] // 60} min"
             pay, src = self.payout_for(symbol, label)
+            le = (self.last_tick.get(symbol) or {}).get("epoch")
+            fresh = le is None or (le <= epoch if key is None else le - epoch <= self.trader.MAX_SIGNAL_AGE_SECONDS)
+            if p.get("abstain") or not fresh:
+                # abstenção não é sinal; previsão atrasada não entra no livro (o robô também a descarta)
+                self.trader.on_prediction(symbol, p, key, epoch)
+                continue
             try:
                 self.ledger.record(symbol, spec, epoch, float(p.get("p_win_call") or 0), float(p.get("p_win_put") or 0),
                                    pay, src)
             except Exception:  # noqa: BLE001
                 log.exception("Falha ao registrar sinal")
-            self.trader.on_prediction(symbol, p, key)
+            self.trader.on_prediction(symbol, p, key, epoch)
 
     def payout_for(self, symbol: str, label: str) -> tuple[float, str]:
         q = self.storage.payout_ratio(symbol, label)

@@ -123,7 +123,7 @@ def test_time_mode_decides_only_at_candle_close_and_resolves_by_ticks(monkeypatc
     e.time_predictors[key] = tp
     e.mark_watched(key)
     calls = []
-    e.trader.on_prediction = lambda sym, p, k=None: calls.append((k, p["epoch"]))
+    e.trader.on_prediction = lambda sym, p, k=None, ep=None: calls.append((k, p["epoch"]))
     t0 = 300 * 60
     for i in range(3):  # vela em formação: só a tela é atualizada, o robô não decide
         e._on_message({"msg_type": "tick", "tick": {"symbol": "R_100", "epoch": t0 + i * 2, "quote": price}})

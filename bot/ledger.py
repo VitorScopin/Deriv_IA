@@ -84,6 +84,8 @@ class Ledger:
         epoch, quote = int(epoch), float(quote)
         with self._lock:
             prev = self._prev.get(symbol)
+            if prev is not None and epoch <= prev[0]:
+                return  # repetido ou fora de ordem: contaria um tick a mais na saída por ticks
             for key, o in list(self.open.items()):
                 if o.symbol != symbol:
                     continue

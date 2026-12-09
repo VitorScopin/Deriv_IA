@@ -204,6 +204,8 @@ class Predictor:
         """Um novo ponto (tick, ou vela fechada no modo por tempo). `predict=False` só aprende
         (usado para alcançar um atraso sem prever cada tick). `decision_epoch`: no modo por tempo
         ao vivo, a hora real da decisão; o resultado então vem dos ticks (on_contract_tick)."""
+        if self.epochs and int(epoch) <= self.epochs[-1]:
+            return None  # tick repetido ou fora de ordem (ex.: reconexão): nunca entra duas vezes
         self.prices.append(float(quote))
         self.epochs.append(int(epoch))
         o, h, l = (ohlc[0], ohlc[1], ohlc[2]) if ohlc else (quote, quote, quote)
@@ -216,7 +218,7 @@ class Predictor:
         pred = self._predict()
         if pred is not None:
             tg = pred["target"]
-            pd = Pending(self.count, float(quote), pred["probs"], pred["p_up"], pred["features"], int(epoch),
+            pd = Pending(self.count, float(quote), pred["probs"], pred["p_ens"], pred["features"], int(epoch),
                          tg["median"], tg["low"], tg["high"], pred.pop("_tree_x", None),
                          pred.pop("_meta_x", None), pred["meta"], pred.pop("_raw", None))
             if self.contract_seconds and decision_epoch is not None:
@@ -231,6 +233,8 @@ class Predictor:
         """Modo por tempo: confere as previsões pelas regras do contrato. Entrada = primeiro tick depois
         da decisão; saída = tick no vencimento (o último tick até entrada + prazo)."""
         epoch, quote = int(epoch), float(quote)
+        if self._prev_tick is not None and epoch <= self._prev_tick[0]:
+            return  # repetido ou fora de ordem
         S = self.contract_seconds
         done = []
         for p in self.pending_ct:
@@ -324,16 +328,21 @@ class Predictor:
                         "mudancas": self.drift.changes, "desde_mudanca": since_drift}
         pat = (None, None, a["neighbors"]) if a["neighbors"] else None
         active = [m for m in METHODS if self.method_status(m) != "prejudicial"]
-        total_w = sum(self.weights[m] for m in active) or 1.0
-        p_up = _clip(sum(self.weights[m] * probs[m] for m in active) / total_w, 0.01, 0.99)
-        p_cal = _clip(_sigmoid(self.platt[0] * _logit(p_up) + self.platt[1]), 0.01, 0.99)
+        # sem nenhum método confiável (ou com o próprio conjunto pior que moeda) a IA se abstém: a
+        # previsão exposta é 50%. O conjunto "sombra" continua sendo conferido para poder se recuperar.
+        abstain = not active or self.method_status("conjunto") == "prejudicial"
+        pool = active or list(METHODS)
+        total_w = sum(self.weights[m] for m in pool) or 1.0
+        p_ens = _clip(sum(self.weights[m] * probs[m] for m in pool) / total_w, 0.01, 0.99)
+        p_up = 0.5 if abstain else p_ens
+        p_cal = 0.5 if abstain else _clip(_sigmoid(self.platt[0] * _logit(p_up) + self.platt[1]), 0.01, 0.99)
         # meta-rotulagem: características que dizem quando o conjunto costuma acertar
-        side = 1.0 if p_up >= 0.5 else -1.0
+        side = 1.0 if p_ens >= 0.5 else -1.0
         signals = [probs[m] - 0.5 for m in M.BASE_METHODS if abs(probs[m] - 0.5) > 1e-6]
         agree = (sum(1 for s in signals if s * side > 0) / len(signals) * 2 - 1) if signals else 0.0
         an = a.get("analogs")
         an_c = ((an["p_up"] - 0.5) * 2 * side) if an else 0.0
-        meta_x = [1.0, abs(p_up - 0.5) * 4, agree, an_c, float(self.context.get("strength", 0.0)),
+        meta_x = [1.0, abs(p_ens - 0.5) * 4, agree, an_c, float(self.context.get("strength", 0.0)),
                   0.0 if di is None else min(3.0, di) - 1.0, 1.0 if ood else 0.0, (probs["arvores"] - 0.5) * 2 * side,
                   0.0 if p_agit is None else p_agit - 0.5]
         meta = _clip(_sigmoid(sum(c * v for c, v in zip(self.meta_coef, meta_x))), 0.01, 0.99)
@@ -343,7 +352,7 @@ class Predictor:
         p_win_call, p_win_put = p_cal * p_move, (1 - p_cal) * p_move
         fc = self._forecast_path(price, p_up, sigma, a.get("analogs"), a.get("stats_paths"))
         return {"symbol": self.symbol, "epoch": int(self.epochs[-1]), "price": price, "horizon": self.horizon,
-                "p_up": p_up, "p_cal": p_cal, "meta": meta, "p_tie": self.tie_rate,
+                "p_up": p_up, "p_cal": p_cal, "p_ens": p_ens, "abstain": abstain, "active_methods": len(active), "meta": meta, "p_tie": self.tie_rate,
                 "p_win_call": p_win_call, "p_win_put": p_win_put, "meta_ready": self.meta_n >= 100, "ood": ood, "di": di,
                 "since_drift": since_drift,
                 "probs": probs, "features": f, "sigma": sigma, **fc,
@@ -617,7 +626,9 @@ class Predictor:
             "redundancy": self.redundancy(),
             "meta": pred.get("meta"),
             "meta_ready": self.meta_n >= 100,
-            "direction": None if p_up is None else ("SOBE" if p_up >= 0.5 else "DESCE"),
+            "abstain": bool(pred.get("abstain")),
+            "active_methods": pred.get("active_methods"),
+            "direction": None if p_up is None or pred.get("abstain") else ("SOBE" if p_up >= 0.5 else "DESCE"),
             "confidence": None if p_up is None else abs(p_up - 0.5) * 2,
             "path": pred.get("path", []),
             "target": pred.get("target"),

@@ -154,6 +154,7 @@ class Trader:
         self._proof_task: asyncio.Task | None = None
         self._payout_ratio = 0.95  # lucro líquido por 1 apostado, da última cotação
         self.last_report: dict | None = None
+        self.stale_signals = 0  # previsões descartadas por atraso do processamento
 
     # ---- controle ----
     @property
@@ -350,10 +351,13 @@ class Trader:
                     self._currency = (bal.get("balance") or {}).get("currency", "") or "USD"
                 except Exception as e:  # noqa: BLE001
                     return await self.stop(f"Não consegui ler o saldo: {e}", "erro")
-                self.session.state = "operando"
-                self._note(f"Conectado na conta {eng.account} ({self._currency}). Aguardando sinal.")
-                if not await self._reconcile():
+                self._note(f"Conectado na conta {eng.account} ({self._currency}).")
+                if not await self._reconcile():  # antes de liberar entradas: nada novo com pendência aberta
                     return
+                if not self.active:
+                    return
+                self.session.state = "operando"
+                self._note("Aguardando sinal.")
                 if PROFILES[self.config.profile].require_proof or self.config.mode == "real":
                     self._proof_task = asyncio.create_task(self._proof_loop())
                 return
@@ -417,11 +421,19 @@ class Trader:
         eng = self.engine
         for oc in eng.storage.open_contracts(self.config.mode):
             cid = oc["contract_id"]
+            if oc.get("account") and eng.account and oc["account"] != eng.account:
+                # contrato de outra conta: só dá para conferir conectado nela. Não trava esta conta.
+                self._note_once(f"Contrato pendente #{cid} é da conta {oc['account']}: será conferido quando você usar aquela conta.")
+                continue
             try:
                 poc = (await eng.request({"proposal_open_contract": 1, "contract_id": cid})).get("proposal_open_contract") or {}
             except Exception as e:  # noqa: BLE001
                 await self.stop(f"Não consegui conferir o contrato #{cid} pendente: {e}", "erro")
                 return False
+            if not (poc.get("is_sold") or poc.get("status") in ("won", "lost", "sold")):
+                # ainda aberto: espera terminar (o prazo máximo do robô é 60 min) em vez de travar a sessão
+                self._note(f"O contrato #{cid} de uma sessão anterior ainda está aberto. Aguardando o resultado antes de operar.")
+                poc = await self._wait_contract(cid, 3900) or {}
             if poc.get("is_sold") or poc.get("status") in ("won", "lost", "sold"):
                 eng.storage.upsert_trade(oc["mode"], oc["account"] or eng.account, {**poc, "contract_id": cid},
                                          source="robo", strategy=(oc["data"] or {}).get("strategy"))
@@ -431,6 +443,24 @@ class Trader:
                 await self.stop(f"O contrato #{cid} de uma sessão anterior ainda está aberto. Espere ele terminar.", "erro")
                 return False
         return True
+
+    async def _wait_contract(self, cid: Any, max_seconds: int) -> dict | None:
+        """Consulta o contrato a cada 5 s até ele terminar (fora do ar não conta tempo)."""
+        waited = 0
+        while waited < max_seconds and self.active:
+            await asyncio.sleep(5)
+            if self.engine.state != "coletando":
+                if self.engine.state == "erro":
+                    return None
+                continue
+            waited += 5
+            try:
+                poc = (await self.engine.request({"proposal_open_contract": 1, "contract_id": cid})).get("proposal_open_contract") or {}
+            except Exception:  # noqa: BLE001
+                continue
+            if poc.get("is_sold") or poc.get("status") in ("won", "lost", "sold"):
+                return poc
+        return None
 
     def _risk_check(self, stake: float) -> tuple[float | None, str]:
         """Gerente de risco central: limita o valor ao que falta para o stop da sessão e ao limite diário."""
@@ -446,6 +476,19 @@ class Trader:
         if remaining < MIN_STAKE:
             return None, f"Stop de perda atingido: só restam {max(0.0, remaining):.2f} até o limite"
         return min(stake, remaining), ""
+
+    def payout_ratio(self) -> float:
+        """Payout usado na decisão: a mediana das cotações reais deste ativo e prazo (a mesma do livro
+        de sinais); sem cotações salvas, a última cotação recebida."""
+        fn = getattr(self.engine, "payout_for", None)
+        if fn is not None:
+            try:
+                q, src = fn(self.config.symbol, self.duration_label())
+                if not src.startswith("presumido"):
+                    return float(q)
+            except Exception:  # noqa: BLE001
+                pass
+        return self._payout_ratio
 
     def _unproven_ok(self) -> bool:
         if self.config.mode != "real":
@@ -483,15 +526,40 @@ class Trader:
             self._note(f"Conexão restabelecida ({detail}). Retomando.")
         elif state == "erro":
             self._note(f"Não dá para reconectar: {detail}. Confira o token nas Configurações.")
+            if self.active and not self.session.open_contract:
+                try:
+                    asyncio.get_running_loop().create_task(self.stop(f"Sem conexão possível com a Deriv: {detail}", "erro"))
+                except RuntimeError:
+                    pass
 
     def _predictor(self):
         if self._pred_key:
             return self.engine.time_predictors.get(self._pred_key)
         return self.engine.predictor(self.config.symbol)
 
-    def on_prediction(self, symbol: str, pred: dict, key: tuple | None = None) -> None:
-        """Chamado pelo motor a cada nova previsão (de ticks, ou de velas quando key é dado)."""
+    MAX_SIGNAL_AGE_SECONDS = 5  # por tempo: até 5 s depois do fechamento da vela
+
+    def signal_age(self, epoch: int | None, key: tuple | None) -> str | None:
+        """Motivo para descartar uma previsão velha (a IA atrasou em relação ao mercado), ou None."""
+        if epoch is None:
+            return None
+        last = (getattr(self.engine, "last_tick", {}) or {}).get(self.config.symbol) or {}
+        le = last.get("epoch")
+        if le is None:
+            return None
+        if key is None:  # já chegou tick mais novo do que o usado na previsão: ela ficou velha
+            return f"Previsão atrasada ({le - epoch} s): o mercado já andou, descartada" if le > epoch else None
+        return (f"Previsão atrasada {le - epoch} s: descartada" if le - epoch > self.MAX_SIGNAL_AGE_SECONDS else None)
+
+    def on_prediction(self, symbol: str, pred: dict, key: tuple | None = None, epoch: int | None = None) -> None:
+        """Chamado pelo motor a cada nova previsão (de ticks, ou de velas quando key é dado).
+        `epoch` = tick em que a previsão foi decidida; se o mercado já andou, ela é descartada."""
         if not self.active or symbol != self.config.symbol or key != self._pred_key:
+            return
+        stale = self.signal_age(epoch, key)
+        if stale:
+            self.stale_signals += 1
+            self.signal = {**self.signal, "reason": stale}
             return
         predictor = self._predictor()
         if predictor is not None and not self._strengths:  # começa com a força das previsões já conferidas
@@ -511,7 +579,14 @@ class Trader:
         O mínimo é relativo: o sinal precisa estar entre os mais fortes que a IA deu recentemente."""
         prof = PROFILES[self.config.profile]
         p_up = float(pred["p_up"])
-        direction, p = ("CALL", p_up) if p_up >= 0.5 else ("PUT", 1 - p_up)
+        pwc, pwp = pred.get("p_win_call"), pred.get("p_win_put")
+        # a direção é a de maior chance de GANHAR (calibrada, com empate): a mesma usada pelo livro de
+        # sinais e pelo backtest. Se a chance bruta apontar para o outro lado, a força fica negativa.
+        if pwc is not None and pwp is not None:
+            direction = "CALL" if float(pwc) >= float(pwp) else "PUT"
+        else:
+            direction = "CALL" if p_up >= 0.5 else "PUT"
+        p = p_up if direction == "CALL" else 1 - p_up
         strength = p - 0.5
         hist = sorted(self._strengths)
         need = hist[min(len(hist) - 1, int(prof.percentile * len(hist)))] if len(hist) >= 30 else None
@@ -521,6 +596,9 @@ class Trader:
                "meta": None if pred.get("meta") is None else round(float(pred["meta"]), 3),
                "meta_ready": bool(pred.get("meta_ready")), "ood": bool(pred.get("ood"))}
         self.signal = sig
+        if pred.get("abstain"):
+            sig["reason"] = "A IA se absteve: os métodos estão errando mais que jogar moeda"
+            return None
         ens = scores.get("conjunto")
         if ens is None or ens.total < prof.min_samples:
             sig["reason"] = f"A IA ainda está aquecendo ({0 if ens is None else ens.total}/{prof.min_samples} previsões conferidas)"
@@ -535,7 +613,7 @@ class Trader:
         # acima do empate do payout + folga do perfil. Sem isso não há aposta, em nenhum perfil.
         pw = pred.get("p_win_call" if direction == "CALL" else "p_win_put")
         if pw is not None:
-            be = 1.0 / (1.0 + self._payout_ratio)
+            be = 1.0 / (1.0 + self.payout_ratio())
             sig["p_win"], sig["breakeven"] = round(float(pw), 4), round(be, 4)
             if float(pw) < be + prof.edge and not self.config.practice:
                 sig["reason"] = (f"Sem oportunidade: chance de ganhar {float(pw):.1%} (com empate {float(pred.get('p_tie') or 0):.1%}) "
@@ -646,6 +724,12 @@ class Trader:
                 if p < breakeven + prof.edge:
                     self.signal["reason"] = f"Chance {p:.1%} abaixo do empate do payout ({breakeven + prof.edge:.1%})"
                     return
+            pw = self.signal.get("p_win")
+            if pw is not None and not cfg.practice and float(pw) < breakeven + prof.edge:
+                # a decisão usou a mediana das cotações; a cotação de agora é pior: sem valor esperado positivo
+                self.signal["reason"] = (f"Cotação de agora pior que a usual: ganhar {float(pw):.1%} "
+                                         f"abaixo do empate desta cotação ({breakeven + prof.edge:.1%})")
+                return
             if self.session is not session or session.state != "operando":
                 return
             if ask > stake + 1e-9:  # a cotação não pode passar do que o gerente de risco liberou
@@ -659,7 +743,7 @@ class Trader:
             except ConnectionError as e:
                 # a conexão caiu no meio da compra: não sabemos se comprou. Espera reconectar e confere.
                 session.state = "aguardando"
-                found = await self._find_after_reconnect(cfg.symbol, buy_t)
+                found = await self._find_after_reconnect(cfg.symbol, buy_t, direction, ask)
                 if found is None:
                     return await self.stop(f"Compra não confirmada ({e}) e não consegui conferir depois. Confira a carteira.", "erro")
                 if not found:
@@ -714,7 +798,8 @@ class Trader:
             t += 1
         return True
 
-    async def _find_after_reconnect(self, symbol: str, since: float) -> dict | None | bool:
+    async def _find_after_reconnect(self, symbol: str, since: float, direction: str | None = None,
+                                    price: float | None = None) -> dict | None | bool:
         """Depois de reconectar, procura na carteira um contrato comprado a partir de `since`.
         Devolve os dados de compra, False se não houver, ou None se não deu para conferir."""
         if not await self._wait_online():
@@ -725,7 +810,12 @@ class Trader:
             return None
         for c in pf.get("contracts") or []:
             sym = c.get("underlying_symbol") or c.get("symbol") or c.get("underlying")
-            if (sym in (None, symbol)) and float(c.get("purchase_time") or 0) >= since - 5:
+            ctype = str(c.get("contract_type") or "").upper()
+            bp = c.get("buy_price")
+            if (sym == symbol and float(c.get("purchase_time") or 0) >= since - 5
+                    and (direction is None or not ctype or ctype == direction)
+                    and (price is None or bp is None or abs(float(bp) - price) < 0.01)
+                    and not any(h.get("contract_id") == c.get("contract_id") for h in self.session.history)):
                 return {"contract_id": c.get("contract_id"), "purchase_time": c.get("purchase_time"),
                         "buy_price": c.get("buy_price")}
         return False

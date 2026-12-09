@@ -143,6 +143,7 @@ class Storage:
         self._lock = threading.Lock()
         with self._lock:
             self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=NORMAL")  # com WAL continua íntegro e evita um fsync por tick
             self._db.executescript(SCHEMA)
 
     def close(self) -> None:
