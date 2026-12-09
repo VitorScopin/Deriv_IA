@@ -403,7 +403,9 @@ class Trader:
         return min(stake, remaining), ""
 
     def _unproven_ok(self) -> bool:
-        s = self.engine.settings
+        if self.config.mode != "real":
+            return False
+        s = getattr(self.engine, "settings", None)
         return bool(self.config.mode == "real" and self.config.accept_unproven and getattr(s, "real_skip_proof", False)
                     and getattr(s, "daily_max_loss", 0) > 0)
 
