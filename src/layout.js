@@ -33,7 +33,7 @@ export const layout=`
   </section>
 
   <section class="panel chart-panel">
-   <div class="panel-head"><h2>Previsão da IA</h2><span id="predState" class="tag">Aguardando</span><div class="spacer"></div><div class="seg" id="predTf"><button data-d="0" class="on">Ticks</button><button data-d="1">1m</button><button data-d="5">5m</button><button data-d="15">15m</button><button data-d="60">1h</button></div></div>
+   <div class="panel-head"><h2>Previsão da IA</h2><span id="predState" class="tag">Aguardando</span><div class="spacer"></div><div class="seg" id="predTf"><button data-d="0" class="on">Ticks</button><button data-d="1">1m</button><button data-d="2">2m</button><button data-d="3">3m</button><button data-d="5">5m</button><button data-d="10">10m</button><button data-d="15">15m</button><button data-d="30">30m</button><button data-d="60">1h</button></div></div>
    <div id="predChart" class="chart"></div>
    <div class="target-strip">
     <div><span id="tgtWhen">No fim do prazo</span><strong id="tgtPrice" class="num">—</strong><small id="tgtChg" class="num">—</small></div>

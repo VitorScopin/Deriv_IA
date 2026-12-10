@@ -173,6 +173,7 @@ class Trader:
         self._prospective: tuple[float, tuple, dict] | None = None  # (quando, chave, relatório) do livro de sinais
         self._proof_task: asyncio.Task | None = None
         self._payout_ratio = 0.95  # lucro líquido por 1 apostado, da última cotação
+        self._payout_dir: dict[str, float] = {}  # payout por direção (backtest)
         self.last_report: dict | None = None
         self.stale_signals = 0
         self.blocks: dict[str, int] = {}
@@ -411,10 +412,12 @@ class Trader:
                     self.proof = {"ok": False, "pending": True, "points": len(rows),
                                   "reason": f"Histórico curto para provar vantagem ({len(rows)}/600 pontos)"}
                 else:
+                    pc = self._payout_dir.get("CALL", self._payout_ratio)
                     res = await asyncio.to_thread(run_backtest, rows, symbol=cfg.symbol, profile=cfg.profile,
-                                                  payout=self._payout_ratio, **kw)
+                                                  payout=pc, payout_put=self._payout_dir.get("PUT", pc), **kw)
                     self.proof = proof(res)
-                    self.proof["payout"] = round(self._payout_ratio, 4)
+                    self.proof["payout"] = round(pc, 4)
+                    self.proof["payout_put"] = round(self._payout_dir.get("PUT", pc), 4)
                     last_n, last_epoch = len(rows), rows[-1][0]
                     pv = self.proof["p_value"]
                     self._note(("Vantagem comprovada no backtest" if self.proof["ok"] else "Backtest sem vantagem comprovada")
@@ -427,22 +430,30 @@ class Trader:
             await asyncio.sleep(120 if (self.proof or {}).get("pending") else self.PROOF_EVERY)
 
     async def _fetch_payout(self) -> None:
-        """Pede uma cotação só para saber o payout real (sem comprar), para a prova não usar um valor presumido."""
+        """Pede cotações de SOBE e DESCE só para saber o payout real de cada lado (sem comprar), para a
+        prova não usar um valor presumido. Em ativos com tendência os dois lados pagam bem diferente."""
         cfg, eng = self.config, self.engine
-        try:
-            pr = (await eng.request({"proposal": 1, "amount": cfg.stake, "basis": "stake", "contract_type": "CALL",
-                                     "currency": self._currency or "USD", "duration": cfg.duration or eng.settings.horizon,
-                                     "duration_unit": "m" if cfg.duration else "t",
-                                     "underlying_symbol": cfg.symbol})).get("proposal") or {}
-            ask, payout = float(pr.get("ask_price", 0)), float(pr.get("payout", 0))
-            if ask > 0 and payout > 0:
-                self._payout_ratio = max(0.1, payout / ask - 1)
-                return
-        except Exception:  # noqa: BLE001
-            pass
-        stored = eng.storage.payout_ratio(cfg.symbol, self.duration_label())
-        if stored:
-            self._payout_ratio = stored["median"]
+        for direction in ("CALL", "PUT"):
+            try:
+                t0 = time.monotonic()
+                pr = (await eng.request({"proposal": 1, "amount": cfg.stake, "basis": "stake", "contract_type": direction,
+                                         "currency": self._currency or "USD", "duration": cfg.duration or eng.settings.horizon,
+                                         "duration_unit": "m" if cfg.duration else "t",
+                                         "underlying_symbol": cfg.symbol})).get("proposal") or {}
+                ask, payout = float(pr.get("ask_price", 0)), float(pr.get("payout", 0))
+                if ask > 0 and payout > 0 and 0.01 < payout / ask - 1 < 10.0:
+                    self._payout_dir[direction] = payout / ask - 1
+                    eng.storage.add_quote(cfg.symbol, direction, self.duration_label(), ask, payout,
+                                          int((time.monotonic() - t0) * 1000), None)
+                    self._quote_at[self._quote_key(direction)] = time.monotonic()
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
+            stored = eng.storage.payout_ratio(cfg.symbol, self.duration_label(), contract_type=direction)
+            if stored:
+                self._payout_dir[direction] = stored["median"]
+        if "CALL" in self._payout_dir:
+            self._payout_ratio = self._payout_dir["CALL"]
 
     async def _reconcile(self) -> bool:
         """Antes de operar, resolve contratos que ficaram abertos (por exemplo, se o app foi fechado)."""
@@ -508,21 +519,21 @@ class Trader:
     QUOTE_REFRESH = 120  # segundos: cotação salva mais velha que isso é conferida de novo
     BEST_PAYOUT = 0.95  # o melhor payout comum de Sobe/Desce; acima do empate dele vale conferir a cotação
 
-    def _quote_key(self) -> tuple:
-        return (self.config.symbol, self.duration_label())
+    def _quote_key(self, direction: str | None = None) -> tuple:
+        return (self.config.symbol, self.duration_label(), direction)
 
-    def payout_ratio(self) -> float:
+    def payout_ratio(self, direction: str | None = None) -> float:
         """Payout usado na decisão: a mediana das cotações reais deste ativo e prazo (a mesma do livro
         de sinais); sem cotações salvas, a última cotação recebida."""
         fn = getattr(self.engine, "payout_for", None)
         if fn is not None:
             try:
-                q, src = fn(self.config.symbol, self.duration_label())
+                q, src = fn(self.config.symbol, self.duration_label(), direction)
                 if not src.startswith("presumido"):
                     return float(q)
             except Exception:  # noqa: BLE001
                 pass
-        return self._payout_ratio
+        return self._payout_dir.get(direction, self._payout_ratio)
 
     def _unproven_ok(self) -> bool:
         """Você desligou a exigência de prova (botão no robô). Na demo basta o botão; no real também
@@ -623,7 +634,10 @@ class Trader:
         # a direção é a de maior chance de GANHAR (calibrada, com empate): a mesma usada pelo livro de
         # sinais e pelo backtest. Se a chance bruta apontar para o outro lado, a força fica negativa.
         if pwc is not None and pwp is not None:
-            direction = "CALL" if float(pwc) >= float(pwp) else "PUT"
+            # maior VALOR ESPERADO: com payouts iguais é a maior chance de ganhar; em ativos com tendência
+            # a Deriv paga menos no lado provável, e isso entra na conta
+            rc, rp = self.payout_ratio("CALL"), self.payout_ratio("PUT")
+            direction = "CALL" if float(pwc) * (1 + rc) >= float(pwp) * (1 + rp) else "PUT"
         else:
             direction = "CALL" if p_up >= 0.5 else "PUT"
         # força pela chance CALIBRADA: um método que dá 95% e acerta 50% não infla o mínimo exigido
@@ -633,7 +647,8 @@ class Trader:
         hist = sorted(self._strengths)
         need = hist[min(len(hist) - 1, int(prof.percentile * len(hist)))] if len(hist) >= 30 else None
         rank = (sum(1 for s in hist if s < strength) / len(hist)) if hist else 0.0
-        sig = {"t": int(time.time()), "direction": "SOBE" if direction == "CALL" else "DESCE", "p": round(p, 4),
+        sig = {"source": ("velas de " + self.duration_label()) if self.config.duration else "ticks",
+               "t": int(time.time()), "direction": "SOBE" if direction == "CALL" else "DESCE", "p": round(p, 4),
                "need": None if need is None else round(0.5 + need, 4), "rank": round(rank, 3),
                "meta": None if pred.get("meta") is None else round(float(pred["meta"]), 3),
                "meta_ready": bool(pred.get("meta_ready")), "ood": bool(pred.get("ood"))}
@@ -655,9 +670,9 @@ class Trader:
         # acima do empate do payout + folga do perfil. Sem isso não há aposta, em nenhum perfil.
         pw = pred.get("p_win_call" if direction == "CALL" else "p_win_put")
         if pw is not None:
-            be = 1.0 / (1.0 + self.payout_ratio())
+            be = 1.0 / (1.0 + self.payout_ratio(direction))
             sig["p_win"], sig["breakeven"] = round(float(pw), 4), round(be, 4)
-            stale_quote = time.monotonic() - self._quote_at.get(self._quote_key(), -1e9) > self.QUOTE_REFRESH
+            stale_quote = time.monotonic() - self._quote_at.get(self._quote_key(direction), -1e9) > self.QUOTE_REFRESH
             if (float(pw) < be + prof.edge and not self.config.practice and stale_quote
                     and float(pw) >= 1.0 / (1.0 + self.BEST_PAYOUT) + prof.edge):
                 # o payout salvo pode estar velho: sem nova cotação a decisão nunca mudaria. Pede uma
@@ -745,7 +760,7 @@ class Trader:
                 self.signal["reason"] = "Sem conexão com a Deriv: reconectando sozinho"
                 return
             t0 = time.monotonic()
-            self._quote_at[self._quote_key()] = t0
+            self._quote_at[self._quote_key(direction)] = t0
             try:
                 proposal = await self._request_proposal({
                 "proposal": 1, "amount": stake, "basis": "stake", "contract_type": direction,
@@ -766,7 +781,7 @@ class Trader:
             if ask <= 0 or payout <= 0:
                 return
             breakeven = ask / payout
-            if not 0.05 < payout / ask - 1 < 1.0:  # Sobe/Desce nunca paga o dobro: algo errado na cotação
+            if not 0.01 < payout / ask - 1 < 10.0:  # fora disso é cotação errada
                 self.signal["reason"] = f"Cotação anômala (paga {payout:g} por {ask:g}): ignorada, sem compra"
                 self._note_once(f"Cotação anômala da Deriv ignorada: paga {payout:g} por {ask:g} ({cfg.symbol}, {self.duration_label()}).")
                 return

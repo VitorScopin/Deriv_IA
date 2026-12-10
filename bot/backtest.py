@@ -19,7 +19,7 @@ from .trader import PROFILES, Trader, TraderConfig
 
 def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, bars_mode: bool,
                  stake: float = 1.0, payout: float = 0.95, window: int = 20, warm: int = 300,
-                 max_trades: int = 2000, seed: int = 7, recovery_levels: int = 2) -> dict:
+                 max_trades: int = 2000, seed: int = 7, recovery_levels: int = 2, payout_put: float | None = None) -> dict:
     """`rows` = [(epoch, preço[, (abertura, máxima, mínima)])]. `payout` = lucro líquido por 1 apostado ao ganhar.
 
     Regras iguais às do contrato Rise/Fall padrão da Deriv:
@@ -35,7 +35,10 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
     pred.tree = TreeModel(background=False)  # determinístico: nada de treino em paralelo
     trader = Trader(SimpleNamespace())
     trader.enforce_proof = False  # o próprio backtest é a prova
+    payout_put = payout if payout_put is None else payout_put
+    pay = {"CALL": payout, "PUT": payout_put}  # payout por direção (ativos com tendência pagam diferente)
     trader._payout_ratio = payout  # a decisão por valor esperado usa o mesmo payout do backtest
+    trader._payout_dir = dict(pay)
     trader.config = TraderConfig(symbol=symbol, profile=profile, stake=stake)
     prof = PROFILES[profile]
     breakeven = 1 / (1 + payout)
@@ -55,14 +58,14 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
         nonlocal profit, peak, max_dd, rnd_profit, rnd_wins
         win = price > t["entry"] if t["direction"] == "CALL" else price < t["entry"]
         t.update(exit=price, exit_epoch=epoch, result="ganho" if win else ("empate" if price == t["entry"] else "perda"),
-                 profit=stake * payout if win else -stake)
+                 profit=stake * pay[t["direction"]] if win else -stake)
         profit += t["profit"]
         peak = max(peak, profit)
         max_dd = max(max_dd, peak - profit)
         trades.append(t)
         # referência: mesma entrada e saída, direção sorteada
         rwin = price > t["entry"] if t["random_dir"] == "CALL" else price < t["entry"]
-        rnd_profit += stake * payout if rwin else -stake
+        rnd_profit += stake * pay[t["random_dir"]] if rwin else -stake
         rnd_wins += int(rwin)
 
     for i, row in enumerate(rows):
@@ -106,7 +109,8 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
             p_cal = p.get("p_cal")
             if p_cal is not None:
                 prob = min(prob, p_cal if direction == "CALL" else 1 - p_cal)
-            if ens.hits / max(ens.total, 1) < breakeven or prob < breakeven + prof.edge:
+            be_dir = 1 / (1 + pay[direction])
+            if ens.hits / max(ens.total, 1) < be_dir or prob < be_dir + prof.edge:
                 skipped["Abaixo do empate do payout"] = skipped.get("Abaixo do empate do payout", 0) + 1
                 continue
         waiting = {"signal_epoch": epoch, "signal_price": price, "direction": direction, "p": round(prob, 4),
@@ -117,7 +121,7 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
     ens = pred.scores["conjunto"].view()
     return {
         "symbol": symbol, "profile": profile, "horizon": horizon, "timeframe": "velas" if bars_mode else "ticks",
-        "points": len(rows), "payout": payout, "breakeven": breakeven, "stake": stake,
+        "points": len(rows), "payout": payout, "payout_put": payout_put, "breakeven": breakeven, "stake": stake,
         "trades": len(trades), "wins": wins, "losses": losses, "ties": ties,
         "win_rate": (wins / len(trades)) if trades else None,
         "profit": round(profit, 2), "max_drawdown": round(max_dd, 2), "signals": signals,

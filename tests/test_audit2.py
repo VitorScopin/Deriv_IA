@@ -186,13 +186,13 @@ def test_old_bad_payout_does_not_lock_the_robot_forever():
     eng = FakeEngine([])
     for _ in range(5):  # cotações antigas muito ruins (paga 40%)
         eng.storage.add_quote("R_100", "CALL", "ticks", 1.0, 1.40, 10, None)
-    eng.payout_for = lambda sym, label: (eng.storage.payout_ratio(sym, label)["median"], "mediana")
+    eng.payout_for = lambda sym, label, d=None: (eng.storage.payout_ratio(sym, label)["median"], "mediana")
     t = Trader(eng)
     t.config = TraderConfig(stake=1, target=5, profile="agressivo")
     t._strengths.extend(abs(r["p_up"] - 0.5) for r in FakePredictor().results)
     pred = {"p_up": 0.6, "p_win_call": 0.55, "p_win_put": 0.40}
     assert t.decide(pred, FakePredictor().scores) is not None and t.signal.get("probe")  # confere a cotação
-    t._quote_at[t._quote_key()] = _t.monotonic()  # acabou de cotar e continuou ruim: espera
+    t._quote_at[t._quote_key("CALL")] = _t.monotonic()  # acabou de cotar e continuou ruim: espera
     assert t.decide(pred, FakePredictor().scores) is None and "Sem oportunidade" in t.signal["reason"]
 
 

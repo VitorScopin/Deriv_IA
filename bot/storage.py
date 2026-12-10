@@ -199,16 +199,21 @@ class Storage:
             self._db.execute("INSERT INTO quotes VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                              (int(time.time()), symbol, contract_type, duration, float(ask), float(payout), latency_ms, spot))
 
-    def payout_ratio(self, symbol: str, duration: str, limit: int = 20) -> dict | None:
+    def payout_ratio(self, symbol: str, duration: str, limit: int = 20, contract_type: str | None = None) -> dict | None:
         """Lucro líquido mediano por 1 apostado nas últimas cotações reais deste ativo e prazo
         (só as 20 mais recentes: o payout da Deriv muda com o mercado)."""
+        # por direção: em índices com tendência (ex.: Boom/Crash, DEX) a Deriv paga bem menos no lado provável
+        sql = "SELECT ask, payout, latency_ms FROM quotes WHERE symbol = ? AND duration = ?"
+        args: list = [symbol, duration]
+        if contract_type:
+            sql += " AND contract_type = ?"
+            args.append(contract_type)
         with self._lock:
-            rows = self._db.execute("SELECT ask, payout, latency_ms FROM quotes WHERE symbol = ? AND duration = ? "
-                                    "ORDER BY t DESC LIMIT ?", (symbol, duration, limit)).fetchall()
+            rows = self._db.execute(sql + " ORDER BY t DESC LIMIT ?", (*args, limit)).fetchall()
         if not rows:
             return None
-        # Sobe/Desce paga sempre menos que o dobro: fora de (5%, 100%) é cotação anômala e não entra na mediana
-        ratios = sorted(x for x in (r["payout"] / r["ask"] - 1 for r in rows if r["ask"] > 0) if 0.05 < x < 1.0)
+        # fora de (1%, 1000%) é cotação anômala e não entra na mediana
+        ratios = sorted(x for x in (r["payout"] / r["ask"] - 1 for r in rows if r["ask"] > 0) if 0.01 < x < 10.0)
         if not ratios:
             return None
         lat = sorted(r["latency_ms"] for r in rows if r["latency_ms"] is not None)

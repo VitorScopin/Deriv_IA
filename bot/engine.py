@@ -527,7 +527,8 @@ class Engine:
         for key, p, epoch in out:
             spec = f"t{self.settings.horizon}" if key is None else f"m{key[1] * key[2] // 60}"
             label = "ticks" if key is None else f"{key[1] * key[2] // 60} min"
-            pay, src = self.payout_for(symbol, label)
+            pay, src = self.payout_for(symbol, label, "CALL")
+            pay_put, _ = self.payout_for(symbol, label, "PUT")
             le = (self.last_tick.get(symbol) or {}).get("epoch")
             fresh = le is None or (le <= epoch if key is None else le - epoch <= self.trader.MAX_SIGNAL_AGE_SECONDS)
             if p.get("abstain") or not fresh:
@@ -536,13 +537,13 @@ class Engine:
                 continue
             try:
                 self.ledger.record(symbol, spec, epoch, float(p.get("p_win_call") or 0), float(p.get("p_win_put") or 0),
-                                   pay, src)
+                                   pay, src, payout_put=pay_put)
             except Exception:  # noqa: BLE001
                 log.exception("Falha ao registrar sinal")
             self.trader.on_prediction(symbol, p, key, epoch)
 
-    def payout_for(self, symbol: str, label: str) -> tuple[float, str]:
-        q = self.storage.payout_ratio(symbol, label)
+    def payout_for(self, symbol: str, label: str, direction: str | None = None) -> tuple[float, str]:
+        q = self.storage.payout_ratio(symbol, label, contract_type=direction)
         if q:
             return q["median"], f"mediana de {q['n']} cotações reais"
         return 0.95, "presumido (95%, sem cotações salvas)"

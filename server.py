@@ -197,10 +197,11 @@ class BacktestIn(BaseModel):
     recovery_levels: int = Field(default=2, ge=1, le=3)
 
 
-def _payout_for(symbol: str, duration: int, given: float | None) -> tuple[float, str]:
+def _payout_for(symbol: str, duration: int, given: float | None, direction: str | None = None) -> tuple[float, str]:
     if given is not None:
         return given, "informado"
-    q = storage.payout_ratio(symbol, f"{duration} min" if duration else "ticks")
+    label = f"{duration} min" if duration else "ticks"
+    q = storage.payout_ratio(symbol, label, contract_type=direction) or storage.payout_ratio(symbol, label)
     return (q["median"], f"mediana de {q['n']} cotações reais") if q else (0.95, "presumido (sem cotações salvas)")
 
 
@@ -215,14 +216,15 @@ async def backtest(body: BacktestIn, request: Request):
         raise HTTPException(400, "Perfil ou prazo inválido")
     if (body.payout is not None and not 0.1 <= body.payout <= 2.0) or body.stake <= 0:
         raise HTTPException(400, "Payout ou valor inválido")
-    payout, source = _payout_for(body.symbol, body.duration, body.payout)
+    payout, source = _payout_for(body.symbol, body.duration, body.payout, "CALL")
+    payout_put, _ = _payout_for(body.symbol, body.duration, body.payout, "PUT")
     from bot.backtest import load_rows
 
     rows, kw = load_rows(storage, body.symbol, body.duration, engine.time_key, settings.horizon)
     if len(rows) < 600:
         raise HTTPException(400, f"Histórico curto ({len(rows)} pontos). Deixe o robô coletando mais um pouco.")
     res = await asyncio.to_thread(run_backtest, rows, symbol=body.symbol, profile=body.profile,
-                                  stake=body.stake, payout=payout, recovery_levels=body.recovery_levels, **kw)
+                                  stake=body.stake, payout=payout, payout_put=payout_put, recovery_levels=body.recovery_levels, **kw)
     return {**res, "payout_source": source}
 
 
@@ -260,8 +262,10 @@ async def _scan(combos, profile, payout):
         for symbol, duration in combos:
             rows, kw = load_rows(storage, symbol, duration, engine.time_key, settings.horizon)
             if len(rows) >= 600:
-                pay, _ = _payout_for(symbol, duration, payout)
-                res = await asyncio.to_thread(run_backtest, rows, symbol=symbol, profile=profile, payout=pay, **kw)
+                pay, _ = _payout_for(symbol, duration, payout, "CALL")
+                pay_put, _ = _payout_for(symbol, duration, payout, "PUT")
+                res = await asyncio.to_thread(run_backtest, rows, symbol=symbol, profile=profile, payout=pay,
+                                              payout_put=pay_put, **kw)
                 tested.append((symbol, duration, res))
             else:
                 SCAN["results"].append({"symbol": symbol, "duration": duration, "skipped": f"histórico curto ({len(rows)} pontos)"})

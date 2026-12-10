@@ -66,13 +66,19 @@ class Ledger:
         self._lock = threading.Lock()
 
     def record(self, symbol: str, spec: str, epoch: int, p_win_call: float, p_win_put: float,
-               payout: float, payout_source: str, source: str = "ia") -> Open | None:
-        """Registra a previsão atual se não houver outro sinal aberto neste ativo e prazo."""
+               payout: float, payout_source: str, source: str = "ia", payout_put: float | None = None) -> Open | None:
+        """Registra a previsão atual se não houver outro sinal aberto neste ativo e prazo.
+        `payout` é o da compra (CALL); `payout_put` o da venda (PUT), quando diferente. A direção é a de
+        maior valor esperado, a mesma regra do robô."""
         key = (symbol, spec)
         with self._lock:
             if key in self.open:
                 return None
-            direction, p_win = ("CALL", p_win_call) if p_win_call >= p_win_put else ("PUT", p_win_put)
+            pp = payout if payout_put is None else payout_put
+            ev_c, ev_p = p_win_call * (1 + payout) - 1, p_win_put * (1 + pp) - 1
+            direction, p_win = ("CALL", p_win_call) if ev_c >= ev_p else ("PUT", p_win_put)
+            if direction == "PUT":
+                payout = pp
             be = 1.0 / (1.0 + payout)
             sid = self.storage.add_signal(symbol, spec, int(epoch), direction, float(p_win), be, float(payout),
                                           payout_source, source)
