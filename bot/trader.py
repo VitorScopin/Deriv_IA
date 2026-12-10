@@ -78,6 +78,19 @@ class TraderConfig:
     practice: bool = False  # modo treino: SÓ na demo, opera sem exigir vantagem para testar o robô de ponta a ponta
 
 
+def _version() -> str:
+    """Commit do código em execução: mostra na tela se o servidor foi reiniciado com a versão nova."""
+    import os
+    import subprocess
+    try:
+        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=5,
+                              cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).stdout.strip() or "?"
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
+VERSION = _version()
+
 DURATIONS = (0, 1, 2, 3, 5, 10, 15, 30, 60)
 
 
@@ -273,6 +286,7 @@ class Trader:
             "durations": list(DURATIONS),
             "report_id": (self.last_report or {}).get("id"),
             "signal": self.signal,
+            "version": VERSION,
             "blocks": dict(sorted(self.blocks.items(), key=lambda kv: -kv[1])[:6]),
             "predictions_seen": sum(self.blocks.values()) + self.session.trades,
             "market": (getattr(self.engine, "symbol_issues", None) or {}).get(self.config.symbol),
