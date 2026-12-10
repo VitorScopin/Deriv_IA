@@ -81,7 +81,7 @@ function profileInfo(){const p=profiles.find(x=>x.id===$('botProfile').value);if
 function renderTrader(tr){
  if(!tr)return;if(!profiles.length&&tr.profiles){profiles=tr.profiles;profileInfo()}
  const s=tr.state;show('botState',STATES[s]||s);$('botState').dataset.s=s;
- $('botStart').hidden=tr.active;$('botStopBtn').hidden=!tr.active;for(const id of ['botProfile','botStake','botTarget','botStop','botMode','botDuration','botRecovery','botRecLevels','botPractice'])$(id).disabled=tr.active;for(const r of document.querySelectorAll('input[name=prof],input[name=acct]'))r.disabled=tr.active;
+ $('botStart').hidden=tr.active;$('botStopBtn').hidden=!tr.active;for(const id of ['botProfile','botStake','botTarget','botStop','botMode','botDuration','botRecovery','botRecLevels','botPractice','botNoProof'])$(id).disabled=tr.active;for(const r of document.querySelectorAll('input[name=prof],input[name=acct]'))r.disabled=tr.active;
  if(tr.active&&!botFormTouched){const c=tr.config;$('botProfile').value=c.profile;$('botStake').value=c.stake;$('botTarget').value=c.target;$('botStop').value=c.stop_loss;$('botMode').value=c.mode;$('botDuration').value=String(c.duration||0);$('botRecovery').value=c.recovery||'nenhuma';$('botRecLevels').value=String(c.recovery_levels||2);syncRadios()}
  show('botProfit',money(tr.profit)+' '+(tr.currency||''));$('botProfit').dataset.dir=tr.profit>0?'up':tr.profit<0?'down':'';
  show('botTrades',String(tr.trades));show('botWins',tr.trades?tr.wins+' ('+Math.round(tr.wins/tr.trades*100)+'%)':'—');
@@ -100,7 +100,9 @@ $('botForm').onsubmit=run(async ev=>{ev?.preventDefault?.();const body={mode:$('
  if(!body.symbol)throw Error('Conecte e escolha um ativo antes de iniciar o robô');
  const msg='Iniciar o robô na conta '+(body.mode==='real'?'REAL (dinheiro de verdade)':'DEMO')+'?\nAtivo: '+body.symbol+'\nPerfil: '+body.profile+'\nValor base: '+body.stake+'\nMeta: +'+body.target+'\nStop: '+(body.stop_loss||'automático')+'\nDuração: '+(body.duration?body.duration+' min':'ticks')+'\n\nO robô compra sozinho até a meta ou o stop.';
  if(!confirm(msg))return;
- if(body.mode==='real'&&cfgSkip){const v=prompt('Se a validação ainda não demonstrou vantagem, o robô só opera no real com sua confirmação.\nDigite SEM PROVA para operar mesmo assim, ou deixe vazio para exigir a prova.');if(v===null)return;body.accept_unproven=v.trim().toUpperCase()==='SEM PROVA'}
+ body.accept_unproven=false;if($('botNoProof').checked&&body.mode==='demo')body.accept_unproven=true;
+ if(body.mode==='real'&&$('botNoProof').checked&&!cfgSkip)throw Error('Para desligar a prova no real, marque antes "Operar sem vantagem comprovada" e a perda máxima por dia nas Configurações');
+ if(body.mode==='real'&&cfgSkip&&$('botNoProof').checked){const v=prompt('Se a validação ainda não demonstrou vantagem, o robô só opera no real com sua confirmação.\nDigite SEM PROVA para operar mesmo assim, ou deixe vazio para exigir a prova.');if(v===null)return;body.accept_unproven=v.trim().toUpperCase()==='SEM PROVA'}
  if(body.mode==='real'&&prompt('Para confirmar o modo REAL, digite REAL')!=='REAL')return;
  botFormTouched=false;renderTrader(await api('/api/trader/start',{method:'POST',body:JSON.stringify(body)}));show('notice','Robô iniciado. Acompanhe o registro no painel.')});
 $('botStopBtn').onclick=run(async()=>{renderTrader(await api('/api/trader/stop',{method:'POST'}))});

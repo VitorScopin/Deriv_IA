@@ -164,3 +164,18 @@ def test_engine_error_stops_idle_robot():
         return t
     t = asyncio.run(go())
     assert t.session.state == "erro"
+
+
+def test_no_proof_button_skips_ledger_gate_in_any_profile_but_keeps_ev_filter():
+    eng = FakeEngine([])
+    eng.settings.real_skip_proof, eng.settings.daily_max_loss = True, 20
+    t = Trader(eng)
+    t.enforce_proof = True
+    t._strengths.extend(abs(r["p_up"] - 0.5) for r in FakePredictor().results)
+    pred = {"p_up": 0.6, "p_win_call": 0.58, "p_win_put": 0.40}
+    t.config = TraderConfig(stake=1, target=5, profile="conservador", mode="real", accept_unproven=False)
+    assert t.decide(pred, FakePredictor().scores) is None and "Livro" in t.signal["reason"]
+    t.config = TraderConfig(stake=1, target=5, profile="conservador", mode="real", accept_unproven=True)
+    assert t.decide(pred, FakePredictor().scores) is not None
+    weak = {"p_up": 0.6, "p_win_call": 0.50, "p_win_put": 0.40}  # abaixo do empate de 51,3%: nunca entra
+    assert t.decide(weak, FakePredictor().scores) is None

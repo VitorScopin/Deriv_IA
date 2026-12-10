@@ -91,6 +91,7 @@ Ideias estudadas em projetos abertos de IA para trading e reescritas do zero aqu
 - **Contratos pendentes persistidos** (tabela `open_contracts`) e conferidos ao iniciar.
 - **Sem aprendizado duplicado:** o modelo salvo guarda `trained_until` e não reaprende ticks já vistos.
 - **Conta real exige prova de vantagem em todos os perfis**; no Agressivo, o aumento do valor só vale com vantagem comprovada.
+- **Botão "Não exigir prova de vantagem"** (formulário do robô): desliga o livro de sinais e o backtest como trava, em qualquer perfil. Na demo basta o botão; no real também precisa de "Operar sem vantagem comprovada", da perda máxima por dia nas Configurações e de digitar SEM PROVA ao iniciar. O filtro de valor esperado (chance de ganhar acima do empate do payout) continua sempre ligado, e martingale/parcial seguem bloqueados no real sem prova.
 - **Backtest fiel ao Rise/Fall:** entrada no tick (ou vela) seguinte ao sinal, empate perde, treino determinístico, payout pela mediana das cotações reais salvas, comparação com direção aleatória nas mesmas entradas e tabela de calibração. A prova também exige ganhar do aleatório.
 - Cotações e latência registradas (tabela `quotes`); o campo `trading` do status agora reflete o robô.
 

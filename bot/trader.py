@@ -212,6 +212,8 @@ class Trader:
         self.proof = None
         if cfg.practice:
             self._note("MODO TREINO (demo): o robô vai operar mesmo sem vantagem, só para testar. Na média isso perde dinheiro de demo.")
+        if cfg.mode == "demo" and cfg.accept_unproven:
+            self._note("Prova de vantagem DESLIGADA por você (demo): o filtro de valor esperado continua valendo.")
         if cfg.mode == "real" and cfg.accept_unproven:
             self._note("ATENÇÃO: conta real SEM vantagem comprovada, liberado por você. Limite diário e teto por ordem valem.")
         self._note(f"Iniciando no perfil {PROFILES[cfg.profile].label}: base {cfg.stake:g}, meta +{cfg.target:g}, "
@@ -491,8 +493,10 @@ class Trader:
         return self._payout_ratio
 
     def _unproven_ok(self) -> bool:
+        """Você desligou a exigência de prova (botão no robô). Na demo basta o botão; no real também
+        precisa da opção nas Configurações, do limite diário e de digitar SEM PROVA ao iniciar."""
         if self.config.mode != "real":
-            return False
+            return bool(self.config.accept_unproven)
         s = getattr(self.engine, "settings", None)
         return bool(self.config.mode == "real" and self.config.accept_unproven and getattr(s, "real_skip_proof", False)
                     and getattr(s, "daily_max_loss", 0) > 0)
@@ -624,7 +628,7 @@ class Trader:
             sig["practice"] = True
             return direction, p, rank
         unproven_ok = self._unproven_ok()
-        if (prof.require_prospective or (self.config.mode == "real" and not unproven_ok)) and self.enforce_proof:
+        if (prof.require_prospective or self.config.mode == "real") and self.enforce_proof and not unproven_ok:
             rep = self.prospective()
             if rep.get("verdict") != "demonstrada":
                 q = rep.get("qualified") or {}
@@ -632,11 +636,11 @@ class Trader:
                                  f"({q.get('n', 0)} sinais acima do empate"
                                  + (f", acerto {q['win_rate']:.1%} vs empate {q['breakeven']:.1%}" if q.get("win_rate") is not None and q.get("breakeven") else "")
                                  + ")"
-                                 + (". Para operar no real mesmo assim: perfil Agressivo + 'Operar sem vantagem comprovada' "
+                                 + (". Para operar no real mesmo assim: marque 'Não exigir prova' no robô + 'Operar sem vantagem comprovada' "
                                     "e perda máxima por dia nas Configurações + digitar SEM PROVA ao iniciar"
                                     if self.config.mode == "real" and not unproven_ok else ""))
                 return None
-        needs_proof = prof.require_proof or (self.config.mode == "real" and not unproven_ok)  # no real, prova salvo liberação
+        needs_proof = (prof.require_proof or self.config.mode == "real") and not unproven_ok  # prova, salvo se você desligou
         if needs_proof and self.enforce_proof and not (self.proof or {}).get("ok"):
             pf = self.proof
             if pf is None:
