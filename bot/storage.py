@@ -199,8 +199,9 @@ class Storage:
             self._db.execute("INSERT INTO quotes VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                              (int(time.time()), symbol, contract_type, duration, float(ask), float(payout), latency_ms, spot))
 
-    def payout_ratio(self, symbol: str, duration: str, limit: int = 200) -> dict | None:
-        """Lucro líquido mediano por 1 apostado nas últimas cotações reais deste ativo e prazo."""
+    def payout_ratio(self, symbol: str, duration: str, limit: int = 20) -> dict | None:
+        """Lucro líquido mediano por 1 apostado nas últimas cotações reais deste ativo e prazo
+        (só as 20 mais recentes: o payout da Deriv muda com o mercado)."""
         with self._lock:
             rows = self._db.execute("SELECT ask, payout, latency_ms FROM quotes WHERE symbol = ? AND duration = ? "
                                     "ORDER BY t DESC LIMIT ?", (symbol, duration, limit)).fetchall()

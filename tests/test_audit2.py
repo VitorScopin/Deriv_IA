@@ -179,3 +179,18 @@ def test_no_proof_button_skips_ledger_gate_in_any_profile_but_keeps_ev_filter():
     assert t.decide(pred, FakePredictor().scores) is not None
     weak = {"p_up": 0.6, "p_win_call": 0.50, "p_win_put": 0.40}  # abaixo do empate de 51,3%: nunca entra
     assert t.decide(weak, FakePredictor().scores) is None
+
+
+def test_old_bad_payout_does_not_lock_the_robot_forever():
+    import time as _t
+    eng = FakeEngine([])
+    for _ in range(5):  # cotações antigas muito ruins (paga 40%)
+        eng.storage.add_quote("R_100", "CALL", "ticks", 1.0, 1.40, 10, None)
+    eng.payout_for = lambda sym, label: (eng.storage.payout_ratio(sym, label)["median"], "mediana")
+    t = Trader(eng)
+    t.config = TraderConfig(stake=1, target=5, profile="agressivo")
+    t._strengths.extend(abs(r["p_up"] - 0.5) for r in FakePredictor().results)
+    pred = {"p_up": 0.6, "p_win_call": 0.55, "p_win_put": 0.40}
+    assert t.decide(pred, FakePredictor().scores) is not None and t.signal.get("probe")  # confere a cotação
+    t._quote_at[t._quote_key()] = _t.monotonic()  # acabou de cotar e continuou ruim: espera
+    assert t.decide(pred, FakePredictor().scores) is None and "Sem oportunidade" in t.signal["reason"]

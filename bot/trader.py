@@ -156,7 +156,8 @@ class Trader:
         self._payout_ratio = 0.95  # lucro líquido por 1 apostado, da última cotação
         self.last_report: dict | None = None
         self.stale_signals = 0
-        self.blocks: dict[str, int] = {}  # motivo -> quantas vezes impediu uma entrada  # previsões descartadas por atraso do processamento
+        self.blocks: dict[str, int] = {}
+        self._quote_at: dict[tuple, float] = {}  # última cotação pedida por (ativo, prazo)  # motivo -> quantas vezes impediu uma entrada  # previsões descartadas por atraso do processamento
 
     # ---- controle ----
     @property
@@ -484,6 +485,12 @@ class Trader:
             return None, f"Stop de perda atingido: só restam {max(0.0, remaining):.2f} até o limite"
         return min(stake, remaining), ""
 
+    QUOTE_REFRESH = 120  # segundos: cotação salva mais velha que isso é conferida de novo
+    BEST_PAYOUT = 0.95  # o melhor payout comum de Sobe/Desce; acima do empate dele vale conferir a cotação
+
+    def _quote_key(self) -> tuple:
+        return (self.config.symbol, self.duration_label())
+
     def payout_ratio(self) -> float:
         """Payout usado na decisão: a mediana das cotações reais deste ativo e prazo (a mesma do livro
         de sinais); sem cotações salvas, a última cotação recebida."""
@@ -626,7 +633,13 @@ class Trader:
         if pw is not None:
             be = 1.0 / (1.0 + self.payout_ratio())
             sig["p_win"], sig["breakeven"] = round(float(pw), 4), round(be, 4)
-            if float(pw) < be + prof.edge and not self.config.practice:
+            stale_quote = time.monotonic() - self._quote_at.get(self._quote_key(), -1e9) > self.QUOTE_REFRESH
+            if (float(pw) < be + prof.edge and not self.config.practice and stale_quote
+                    and float(pw) >= 1.0 / (1.0 + self.BEST_PAYOUT) + prof.edge):
+                # o payout salvo pode estar velho: sem nova cotação a decisão nunca mudaria. Pede uma
+                # cotação para conferir; a compra só acontece se a cotação de AGORA der valor esperado positivo.
+                sig["probe"] = True
+            elif float(pw) < be + prof.edge and not self.config.practice:
                 sig["reason"] = (f"Sem oportunidade: chance de ganhar {float(pw):.1%} (com empate {float(pred.get('p_tie') or 0):.1%}) "
                                  f"abaixo do empate do payout {be + prof.edge:.1%}")
                 return None
@@ -674,7 +687,7 @@ class Trader:
         if prof.min_accuracy and ens.hits / max(ens.total, 1) < prof.min_accuracy:
             sig["reason"] = "Acerto da IA abaixo do mínimo do perfil"
             return None
-        sig["reason"] = "Sinal forte: pedindo cotação"
+        sig["reason"] = ("Conferindo a cotação atual: a salva pode estar velha" if sig.get("probe") else "Sinal forte: pedindo cotação")
         return direction, p, rank
 
     def _count_block(self, reason: str | None) -> None:
@@ -708,6 +721,7 @@ class Trader:
                 self.signal["reason"] = "Sem conexão com a Deriv: reconectando sozinho"
                 return
             t0 = time.monotonic()
+            self._quote_at[self._quote_key()] = t0
             try:
                 proposal = await self._request_proposal({
                 "proposal": 1, "amount": stake, "basis": "stake", "contract_type": direction,
