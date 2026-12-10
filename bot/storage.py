@@ -206,7 +206,10 @@ class Storage:
                                     "ORDER BY t DESC LIMIT ?", (symbol, duration, limit)).fetchall()
         if not rows:
             return None
-        ratios = sorted(r["payout"] / r["ask"] - 1 for r in rows if r["ask"] > 0)
+        # Sobe/Desce paga sempre menos que o dobro: fora de (5%, 100%) é cotação anômala e não entra na mediana
+        ratios = sorted(x for x in (r["payout"] / r["ask"] - 1 for r in rows if r["ask"] > 0) if 0.05 < x < 1.0)
+        if not ratios:
+            return None
         lat = sorted(r["latency_ms"] for r in rows if r["latency_ms"] is not None)
         return {"n": len(ratios), "median": ratios[len(ratios) // 2],
                 "latency_ms": lat[len(lat) // 2] if lat else None}

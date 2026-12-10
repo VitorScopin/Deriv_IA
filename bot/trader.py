@@ -708,6 +708,10 @@ class Trader:
             if ask <= 0 or payout <= 0:
                 return
             breakeven = ask / payout
+            if not 0.05 < payout / ask - 1 < 1.0:  # Sobe/Desce nunca paga o dobro: algo errado na cotação
+                self.signal["reason"] = f"Cotação anômala (paga {payout:g} por {ask:g}): ignorada, sem compra"
+                self._note_once(f"Cotação anômala da Deriv ignorada: paga {payout:g} por {ask:g} ({cfg.symbol}, {self.duration_label()}).")
+                return
             self._payout_ratio = max(0.1, payout / ask - 1)
             try:
                 spot = (pr.get("spot") or (eng.last_tick.get(cfg.symbol) or {}).get("quote"))
