@@ -82,7 +82,7 @@ class Pending:
     decision_epoch: int | None = None
     entry: float | None = None
     entry_epoch: int | None = None
-    exposed: float | None = None  # p_up mostrado ao robô (None quando a IA se absteve)
+    exposed: float | None = None  # chance calibrada mostrada ao robô (None quando a IA se absteve)
 
 
 @dataclass
@@ -222,7 +222,8 @@ class Predictor:
             pd = Pending(self.count, float(quote), pred["probs"], pred["p_ens"], pred["features"], int(epoch),
                          tg["median"], tg["low"], tg["high"], pred.pop("_tree_x", None),
                          pred.pop("_meta_x", None), pred["meta"], pred.pop("_raw", None))
-            pd.exposed = None if pred.get("abstain") else float(pred["p_up"])
+            # chance calibrada: valores extremos que não se confirmam são encolhidos pelo Platt
+            pd.exposed = None if pred.get("abstain") else float(pred.get("p_cal") or pred["p_up"])
             if self.contract_seconds and decision_epoch is not None:
                 pd.decision_epoch = int(decision_epoch)
                 self.pending_ct.append(pd)

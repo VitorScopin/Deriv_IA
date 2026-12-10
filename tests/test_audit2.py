@@ -209,3 +209,12 @@ def test_shadow_strengths_from_abstention_do_not_inflate_minimum():
         await asyncio.sleep(0)
     asyncio.run(go())
     assert t.signal["need"] is not None and t.signal["need"] < 0.6
+
+
+def test_strength_uses_calibrated_chance_not_raw_extremes():
+    eng = FakeEngine([])
+    t = Trader(eng)
+    t.config = TraderConfig(stake=1, target=5, profile="agressivo")
+    t._strengths.extend([0.01] * 100)
+    t.decide({"p_up": 0.95, "p_cal": 0.52, "p_win_call": 0.52, "p_win_put": 0.48}, FakePredictor().scores)
+    assert t.signal["p"] == 0.52  # o bruto de 95% não aparece como força

@@ -91,7 +91,7 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
                                 "entry": None, "at": None})
         choice = trader.decide(p, pred.scores)
         if not p.get("abstain"):
-            trader._strengths.append(abs(p["p_up"] - 0.5))
+            trader._strengths.append(abs(float(p.get("p_cal") or p["p_up"]) - 0.5))
         if choice is None:
             reason = re.sub(r"\(.*?\)|[\d.,]+%?", "", (trader.signal.get("reason") or "").split(":")[0])
             reason = " ".join(reason.split())[:60]

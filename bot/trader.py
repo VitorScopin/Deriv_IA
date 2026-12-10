@@ -145,6 +145,12 @@ class Session:
     recovery: RecoveryState = field(default_factory=RecoveryState)
 
 
+def _p_dir(pred: dict) -> float:
+    """Chance de subir usada pelo robô: a calibrada (Platt) quando existe, senão a bruta."""
+    v = pred.get("p_cal")
+    return float(v) if v is not None else float(pred["p_up"])
+
+
 def _avg(vals: list) -> float | None:
     v = [float(x) for x in vals if x is not None]
     return sum(v) / len(v) if v else None
@@ -597,7 +603,7 @@ class Trader:
             self._strengths.extend(abs(r["exposed"] - 0.5) for r in predictor.results if r.get("exposed") is not None)
         choice = self.decide(pred, predictor.scores if predictor else {})
         if not pred.get("abstain"):
-            self._strengths.append(abs(pred["p_up"] - 0.5))
+            self._strengths.append(abs(_p_dir(pred) - 0.5))
         if choice is None:
             self._count_block(self.signal.get("reason"))
         if self.session.state != "operando" or self._busy or choice is None:
@@ -620,7 +626,9 @@ class Trader:
             direction = "CALL" if float(pwc) >= float(pwp) else "PUT"
         else:
             direction = "CALL" if p_up >= 0.5 else "PUT"
-        p = p_up if direction == "CALL" else 1 - p_up
+        # força pela chance CALIBRADA: um método que dá 95% e acerta 50% não infla o mínimo exigido
+        pc = _p_dir(pred)
+        p = pc if direction == "CALL" else 1 - pc
         strength = p - 0.5
         hist = sorted(self._strengths)
         need = hist[min(len(hist) - 1, int(prof.percentile * len(hist)))] if len(hist) >= 30 else None
