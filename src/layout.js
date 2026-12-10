@@ -72,7 +72,7 @@ export const layout=`
      <div class="meter"><div class="meter-bar"><i id="botBar"></i></div><div class="meter-l"><span>Meta</span><b id="botProgress" class="num">—</b></div></div>
      <div class="stats3"><div class="stat"><span>Operações</span><strong id="botTrades" class="num">0</strong></div><div class="stat"><span>Acertos</span><strong id="botWins" class="num">—</strong></div><div class="stat"><span>Aberta</span><strong id="botOpenShort" class="num">—</strong></div></div>
      <p id="botOpen" class="hint"></p>
-     <div class="bot-signal"><span>Sinal agora</span><strong id="botSignal">—</strong><small id="botWhy">Inicie o robô para ver por que ele entra ou espera.</small></div>
+     <div class="bot-signal"><span>Sinal agora</span><strong id="botSignal">—</strong><small id="botWhy">Inicie o robô para ver por que ele entra ou espera.</small><p id="botBlocks" class="hint" hidden></p></div>
     </div>
    </section>
 

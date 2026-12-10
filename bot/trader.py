@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import logging
+import re
 import time
 
 from dataclasses import asdict, dataclass, field
@@ -154,7 +155,8 @@ class Trader:
         self._proof_task: asyncio.Task | None = None
         self._payout_ratio = 0.95  # lucro líquido por 1 apostado, da última cotação
         self.last_report: dict | None = None
-        self.stale_signals = 0  # previsões descartadas por atraso do processamento
+        self.stale_signals = 0
+        self.blocks: dict[str, int] = {}  # motivo -> quantas vezes impediu uma entrada  # previsões descartadas por atraso do processamento
 
     # ---- controle ----
     @property
@@ -208,6 +210,7 @@ class Trader:
         self.last_report = None
         self._pred_key = None
         self._strengths.clear()
+        self.blocks = {}
         self.signal = {}
         self.proof = None
         if cfg.practice:
@@ -269,6 +272,8 @@ class Trader:
             "durations": list(DURATIONS),
             "report_id": (self.last_report or {}).get("id"),
             "signal": self.signal,
+            "blocks": dict(sorted(self.blocks.items(), key=lambda kv: -kv[1])[:6]),
+            "predictions_seen": sum(self.blocks.values()) + self.session.trades,
             "market": (getattr(self.engine, "symbol_issues", None) or {}).get(self.config.symbol),
         }
 
@@ -570,6 +575,8 @@ class Trader:
             self._strengths.extend(abs(r["p_up"] - 0.5) for r in predictor.results)
         choice = self.decide(pred, predictor.scores if predictor else {})
         self._strengths.append(abs(pred["p_up"] - 0.5))
+        if choice is None:
+            self._count_block(self.signal.get("reason"))
         if self.session.state != "operando" or self._busy or choice is None:
             return
         if time.time() - self._last_trade < PROFILES[self.config.profile].cooldown:
@@ -670,7 +677,16 @@ class Trader:
         sig["reason"] = "Sinal forte: pedindo cotação"
         return direction, p, rank
 
+    def _count_block(self, reason: str | None) -> None:
+        """Quantas vezes cada motivo impediu uma entrada nesta sessão (sem os números, para agrupar)."""
+        if not reason:
+            return
+        key = re.sub(r"\(.*?\)|[-+]?[\d.,]+%?", "", reason.split(":")[0]).strip()
+        key = " ".join(key.split())[:70] or reason[:70]
+        self.blocks[key] = self.blocks.get(key, 0) + 1
+
     async def _consider(self, pred: dict, choice: tuple) -> None:
+        trades_before = self.session.trades
         try:
             eng, cfg, prof = self.engine, self.config, PROFILES[self.config.profile]
             predictor = self._predictor()
@@ -795,6 +811,8 @@ class Trader:
             if self.active:
                 await self.stop(f"Erro: {e}", "erro")
         finally:
+            if self.session.trades == trades_before:
+                self._count_block(self.signal.get("reason"))
             self._busy = False
 
     async def _request_proposal(self, payload: dict) -> dict:
