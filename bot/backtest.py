@@ -90,7 +90,8 @@ def run_backtest(rows: list[tuple], *, symbol: str, profile: str, horizon: int, 
             pending_cal.append({"index": pred.count, "dir": "CALL" if pc >= pp else "PUT", "p": max(pc, pp),
                                 "entry": None, "at": None})
         choice = trader.decide(p, pred.scores)
-        trader._strengths.append(abs(p["p_up"] - 0.5))
+        if not p.get("abstain"):
+            trader._strengths.append(abs(p["p_up"] - 0.5))
         if choice is None:
             reason = re.sub(r"\(.*?\)|[\d.,]+%?", "", (trader.signal.get("reason") or "").split(":")[0])
             reason = " ".join(reason.split())[:60]

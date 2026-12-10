@@ -194,3 +194,18 @@ def test_old_bad_payout_does_not_lock_the_robot_forever():
     assert t.decide(pred, FakePredictor().scores) is not None and t.signal.get("probe")  # confere a cotação
     t._quote_at[t._quote_key()] = _t.monotonic()  # acabou de cotar e continuou ruim: espera
     assert t.decide(pred, FakePredictor().scores) is None and "Sem oportunidade" in t.signal["reason"]
+
+
+def test_shadow_strengths_from_abstention_do_not_inflate_minimum():
+    eng = FakeEngine([])
+    # enquanto a IA se absteve, o conjunto sombra dava 98%/2%: isso não pode virar o "mínimo" de força
+    eng.pred.results = [{"p_up": 0.02, "exposed": None} for _ in range(300)] + \
+                       [{"p_up": 0.5 + (i % 40) / 1000, "exposed": 0.5 + (i % 40) / 1000} for i in range(100)]
+    t = Trader(eng)
+    t.config = TraderConfig(stake=1, target=5, profile="agressivo")
+    t.session = Session(state="operando", started_at=1)
+    async def go():
+        t.on_prediction("R_100", {"p_up": 0.45, "p_win_call": 0.30, "p_win_put": 0.53, "epoch": 1000}, None, None)
+        await asyncio.sleep(0)
+    asyncio.run(go())
+    assert t.signal["need"] is not None and t.signal["need"] < 0.6

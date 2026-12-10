@@ -14,7 +14,7 @@ class FakePredictor:
     def __init__(self, total=1000, hits=600):
         self.scores = {"conjunto": Score(total, hits, 0.0)}
         # sinais recentes entre 50% e 54%: 53% já é forte, 51% é fraco
-        self.results = [{"p_up": 0.5 + (i % 40) / 1000} for i in range(200)]
+        self.results = [{"p_up": 0.5 + (i % 40) / 1000, "exposed": 0.5 + (i % 40) / 1000} for i in range(200)]
 
 
 class FakeEngine:

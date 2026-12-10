@@ -82,6 +82,7 @@ class Pending:
     decision_epoch: int | None = None
     entry: float | None = None
     entry_epoch: int | None = None
+    exposed: float | None = None  # p_up mostrado ao robô (None quando a IA se absteve)
 
 
 @dataclass
@@ -221,6 +222,7 @@ class Predictor:
             pd = Pending(self.count, float(quote), pred["probs"], pred["p_ens"], pred["features"], int(epoch),
                          tg["median"], tg["low"], tg["high"], pred.pop("_tree_x", None),
                          pred.pop("_meta_x", None), pred["meta"], pred.pop("_raw", None))
+            pd.exposed = None if pred.get("abstain") else float(pred["p_up"])
             if self.contract_seconds and decision_epoch is not None:
                 pd.decision_epoch = int(decision_epoch)
                 self.pending_ct.append(pd)
@@ -453,7 +455,7 @@ class Predictor:
                 sc = self.scores["conjunto"]
                 sc.total += 1
                 sc.brier += max(p.ensemble, 1 - p.ensemble) ** 2
-                self.results.append({"epoch": p.epoch, "p_up": p.ensemble, "up": None, "hit": False})
+                self.results.append({"epoch": p.epoch, "p_up": p.ensemble, "exposed": p.exposed, "up": None, "hit": False})
                 return
             up = price > entry
             # ganho de log-loss contra o acaso (0,5), por método: base da avaliação estatística
@@ -508,7 +510,8 @@ class Predictor:
             self.coef[0] += self.lr * err
             for i, v in enumerate(p.features):
                 self.coef[i + 1] = self.coef[i + 1] * (1 - 1e-4) + self.lr * err * v
-            self.results.append({"epoch": p.epoch, "p_up": p.ensemble, "up": up, "hit": (p.ensemble >= 0.5) == up})
+            self.results.append({"epoch": p.epoch, "p_up": p.ensemble, "exposed": p.exposed, "up": up,
+                                 "hit": (p.ensemble >= 0.5) == up})
             self.resolved_log.append({"epoch": p.epoch, "price": p.price, "outcome_price": price, "up": up,
                                       "p_up": p.ensemble, "probs": p.probs})
 

@@ -579,9 +579,11 @@ class Trader:
             return
         predictor = self._predictor()
         if predictor is not None and not self._strengths:  # começa com a força das previsões já conferidas
-            self._strengths.extend(abs(r["p_up"] - 0.5) for r in predictor.results)
+            # só o que a IA realmente mostrou: o conjunto "sombra" de quando ela se absteve não conta
+            self._strengths.extend(abs(r["exposed"] - 0.5) for r in predictor.results if r.get("exposed") is not None)
         choice = self.decide(pred, predictor.scores if predictor else {})
-        self._strengths.append(abs(pred["p_up"] - 0.5))
+        if not pred.get("abstain"):
+            self._strengths.append(abs(pred["p_up"] - 0.5))
         if choice is None:
             self._count_block(self.signal.get("reason"))
         if self.session.state != "operando" or self._busy or choice is None:
